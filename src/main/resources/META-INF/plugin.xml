@@ -1,0 +1,47 @@
+<idea-plugin>
+    <id>com.mbobka.checklist</id>
+    <name>CHECKLIST.md</name>
+    <vendor url="https://github.com/mbobka/checklist-md">Vladimir Ivchenkov</vendor>
+
+    <description><![CDATA[
+        Keep the project's task list in a <code>CHECKLIST.md</code> file and work through it from a tool window on
+        the right, in Rider, IntelliJ IDEA and any other JetBrains IDE.
+        <ul>
+            <li>Every Markdown heading becomes a card with a progress bar; <code>- [ ]</code> and <code>- [x]</code>
+                lines become items, nested by indentation.</li>
+            <li>Mark items done with the button that appears on hover, or with Space. Completed items fold away,
+                one line per card.</li>
+            <li>Rename items and sections in place, add, reorder and remove them. Every change is written straight to
+                the file as one undoable edit.</li>
+            <li>The panel follows the file: changes made in the editor, by <code>git checkout</code> or by other
+                tools show up right away.</li>
+            <li>Plain Markdown: the file stays readable and diffable, nothing is stored anywhere else.</li>
+        </ul>
+        The file is <code>CHECKLIST.md</code> in the project root by default; another path can be set in
+        <b>Settings | Tools | CHECKLIST.md</b>.
+    ]]></description>
+
+    <change-notes><![CDATA[
+        <h3>1.0.0</h3>
+        <ul>
+            <li>First release: cards per heading, items with done / undo, in-place editing of items and sections,
+                adding, reordering and removing, completed items folded per card.</li>
+        </ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.ChecklistBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="CHECKLIST.md"
+                    anchor="right"
+                    icon="com.mbobka.checklist.ChecklistIcons.ToolWindow"
+                    factoryClass="com.mbobka.checklist.ui.ChecklistToolWindowFactory"/>
+        <projectConfigurable parentId="tools"
+                             id="com.mbobka.checklist.settings"
+                             instance="com.mbobka.checklist.ChecklistConfigurable"
+                             bundle="messages.ChecklistBundle"
+                             key="settings.title"/>
+    </extensions>
+</idea-plugin>
