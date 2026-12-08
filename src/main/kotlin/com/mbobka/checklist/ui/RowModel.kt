@@ -72,6 +72,14 @@ internal sealed interface Row {
     ) : Row
 }
 
+/** Completion can be changed directly on items and on headings without children. */
+internal val Row.checked: Boolean?
+    get() = when (this) {
+        is Row.ItemRow -> item.checked
+        is Row.CardHeader, is Row.SubHeader -> section?.takeIf { it.children.isEmpty() }?.checked
+        else -> null
+    }
+
 /** The line of the file the row stands for, or -1. */
 internal val Row.line: Int
     get() = when (this) {
@@ -116,6 +124,10 @@ internal object RowModel {
             if (node is Section) {
                 val key = unique("card:${node.title}")
                 val (done, total) = Checklist.progress(node)
+                if (state.hideCompleted && node.children.isEmpty() && node.checked) {
+                    i++
+                    continue
+                }
                 val collapsed = key in state.collapsedCards
                 rows += Row.CardHeader(key, card, node, done, total, collapsed)
                 if (!collapsed) CardBuilder(rows, card, key, state, ::unique).emit(node.children, node)
@@ -151,6 +163,7 @@ internal object RowModel {
                     is Section -> {
                         val key = unique("$path/#${node.title}")
                         val (done, total) = Checklist.progress(node)
+                        if (state.hideCompleted && node.children.isEmpty() && node.checked) continue
                         rows += Row.SubHeader(key, card, node, subDepth, done, total)
                         items(node.children, node, depth = 0, subDepth = subDepth + 1, path = key, insideCompleted = false)
                     }

@@ -11,6 +11,7 @@ data class Section(
     val title: String,
     override val line: Int,
     override val children: List<Node>,
+    val checked: Boolean = false,
 ) : Node
 
 data class Item(
@@ -78,8 +79,14 @@ class Checklist(val lines: Lines, val roots: List<Node>) {
     /** All items, depth-first, in document order. */
     val items: List<Item> = buildList { roots.forEach { collect(it, this) } }
 
-    val total: Int get() = items.size
-    val done: Int get() = items.count { it.checked }
+    /** The single leading heading names the document and is omitted from the tool window. */
+    val documentTitle = (roots.singleOrNull() as? Section)?.takeIf { heading ->
+        (0 until heading.line).all(lines::isBlank)
+    }
+
+    private val emptySections by lazy { sections.filter { it.children.isEmpty() && it !== documentTitle } }
+    val total: Int get() = items.size + emptySections.size
+    val done: Int get() = items.count { it.checked } + emptySections.count { it.checked }
 
     fun itemAt(line: Int): Item? = items.firstOrNull { it.line == line }
 
@@ -87,7 +94,7 @@ class Checklist(val lines: Lines, val roots: List<Node>) {
     fun resolve(stale: Item): Item? = itemAt(stale.line)?.takeIf { it.raw == stale.raw }
 
     fun resolve(stale: Section): Section? =
-        sections.firstOrNull { it.line == stale.line && it.title == stale.title && it.level == stale.level }
+        sections.firstOrNull { it.line == stale.line && it.title == stale.title && it.level == stale.level && it.checked == stale.checked }
 
     /** All headings, in document order. */
     val sections: List<Section> by lazy { sections() }
@@ -124,6 +131,9 @@ class Checklist(val lines: Lines, val roots: List<Node>) {
             var done = 0
             fun walk(n: Node) {
                 if (n is Item) {
+                    total++
+                    if (n.checked) done++
+                } else if (n is Section && n.children.isEmpty()) {
                     total++
                     if (n.checked) done++
                 }

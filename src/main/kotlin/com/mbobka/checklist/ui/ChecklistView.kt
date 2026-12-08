@@ -1,5 +1,6 @@
 package com.mbobka.checklist.ui
 
+import com.intellij.ide.BrowserUtil
 import com.intellij.ide.ui.UISettings
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonShortcuts
@@ -69,7 +70,7 @@ internal class ChecklistView : JComponent(), Scrollable {
     var hoveredIndex = -1
         private set
 
-    var onToggle: (Item) -> Unit = {}
+    var onToggle: (Row) -> Unit = {}
     var onToggleFold: (Row.Fold) -> Unit = {}
     var onToggleCard: (Row.CardHeader) -> Unit = {}
     var onRename: (Item, String) -> Unit = { _, _ -> }
@@ -187,11 +188,11 @@ internal class ChecklistView : JComponent(), Scrollable {
 
     /** The Done / Undo button of the item on row [index], in view coordinates; null if the row has none. */
     internal fun pillBounds(index: Int): Rectangle? {
-        val row = rows.getOrNull(index) as? Row.ItemRow ?: return null
+        val checked = rows.getOrNull(index)?.checked ?: return null
         if (index == editingIndex) return null
         val box = boxes.getOrNull(index) ?: return null
         val metrics = metrics()
-        val size = pillSize(row.item.checked)
+        val size = pillSize(checked)
         return Rectangle(
             box.x + box.width - JBUI.scale(RIGHT_PADDING) - size.width,
             box.y + metrics.padY + (metrics.line - size.height) / 2,
@@ -202,8 +203,8 @@ internal class ChecklistView : JComponent(), Scrollable {
 
     /** What the button on row [index] says while it is shown (under the mouse), or null. */
     internal fun pillText(index: Int): String? {
-        val row = rows.getOrNull(index) as? Row.ItemRow ?: return null
-        return if (index == hoveredIndex && index != editingIndex) pillLabel(row.item.checked) else null
+        val checked = rows.getOrNull(index)?.checked ?: return null
+        return if (index == hoveredIndex && index != editingIndex) pillLabel(checked) else null
     }
 
     // ---- editing ----
@@ -450,7 +451,8 @@ internal class ChecklistView : JComponent(), Scrollable {
         val right = JBUI.scale(RIGHT_PADDING)
         val width = when (row) {
             is Row.CardHeader -> innerWidth - textLeft(row) - right - headerTailWidth(row)
-            is Row.SubHeader, is Row.NewSection -> innerWidth - textLeft(row) - right
+            is Row.SubHeader -> innerWidth - textLeft(row) - right - (if (row.checked != null) pillReserve() else 0)
+            is Row.NewSection -> innerWidth - textLeft(row) - right
             is Row.ItemRow, is Row.NewItem -> innerWidth - textLeft(row) - right - pillReserve()
             is Row.Fold -> innerWidth - textLeft(row) - right
         }
@@ -459,7 +461,7 @@ internal class ChecklistView : JComponent(), Scrollable {
 
     /** Room on the right of a card header: the progress bar and the count, when there is something to count. */
     private fun headerTailWidth(row: Row.CardHeader): Int =
-        if (row.total == 0) 0 else JBUI.scale(BAR_GAP + BAR_WIDTH + BAR_GAP) + getFontMetrics(itemFont()).stringWidth(countText(row))
+        if (row.checked != null) pillReserve() else JBUI.scale(BAR_GAP + BAR_WIDTH + BAR_GAP) + getFontMetrics(itemFont()).stringWidth(countText(row))
 
     private fun countText(row: Row.CardHeader) = "${row.done}/${row.total}"
 
@@ -469,27 +471,29 @@ internal class ChecklistView : JComponent(), Scrollable {
     }
 
     private fun blockFor(row: Row): TextBlock? = when (row) {
-        is Row.CardHeader -> TextBlock(listOf(Run(InlineMarkdown.plain(row.section.title))), boldFont())
+        is Row.CardHeader -> TextBlock(markdownRuns(row.section.title, row.checked == true), boldFont())
         is Row.SubHeader -> TextBlock(
             buildList {
-                add(Run(InlineMarkdown.plain(row.section.title)))
-                if (row.total > 0) add(Run("   ${row.done}/${row.total}", color = SECONDARY))
+                addAll(markdownRuns(row.section.title, row.checked == true))
+                if (row.checked == null && row.total > 0) add(Run("   ${row.done}/${row.total}", color = SECONDARY))
             },
             boldFont(),
         )
-        is Row.ItemRow -> TextBlock(itemRuns(row.item), itemFont())
+        is Row.ItemRow -> TextBlock(markdownRuns(row.item.text, row.item.checked), itemFont())
         else -> null
     }
 
-    private fun itemRuns(item: Item): List<Run> = InlineMarkdown.parse(item.text).map { span ->
+    private fun markdownRuns(text: String, checked: Boolean): List<Run> = InlineMarkdown.parse(text).map { span ->
         Run(
             span.text,
             bold = span.bold,
             italic = span.italic,
             code = span.code,
-            strike = span.strike || item.checked,
+            strike = span.strike || checked,
+            link = span.link,
             color = when {
-                item.checked -> SECONDARY
+                checked -> SECONDARY
+                span.link != null -> JBUI.CurrentTheme.Link.Foreground.ENABLED
                 span.code -> CODE_COLOR
                 else -> null
             },
@@ -563,15 +567,11 @@ internal class ChecklistView : JComponent(), Scrollable {
                 val centerY = box.y + box.height / 2
                 if (hasChevron(row)) paintChevron(g, box.x + JBUI.scale(13), centerY, expanded = !row.collapsed)
                 block!!.paint(g, box.x + textLeft(row), box.y + textTop(row, box.height, block.height), foreground)
-                if (row.total > 0) paintProgress(g, box, row, centerY)
+                if (row.checked == null && row.total > 0) paintProgress(g, box, row, centerY)
             }
 
-            is Row.SubHeader -> block!!.paint(g, box.x + textLeft(row), box.y + textTop(row, box.height, block.height), foreground)
-
-            is Row.ItemRow -> {
+            is Row.SubHeader, is Row.ItemRow ->
                 block!!.paint(g, box.x + textLeft(row), box.y + textTop(row, box.height, block.height), foreground)
-                if (index == hoveredIndex) paintPill(g, index, row.item.checked)
-            }
 
             is Row.Fold -> {
                 val centerY = box.y + box.height / 2
@@ -586,6 +586,7 @@ internal class ChecklistView : JComponent(), Scrollable {
 
             is Row.NewItem, is Row.NewSection -> paintEditorBox(g, box)
         }
+        if (index == hoveredIndex) row.checked?.let { paintPill(g, index, it) }
     }
 
     private fun paintProgress(g: Graphics2D, box: Rectangle, row: Row.CardHeader, centerY: Int) {
@@ -686,11 +687,19 @@ internal class ChecklistView : JComponent(), Scrollable {
     private fun onChevron(index: Int, x: Int): Boolean =
         hasChevron(rows.getOrNull(index)) && x < boxes[index].x + textLeft(rows[index])
 
+    private fun webLinkAt(index: Int, point: Point): String? {
+        val block = blocks.getOrNull(index) ?: return null
+        val row = rows[index]
+        val box = boxes[index]
+        return block.linkAt(point.x - box.x - textLeft(row), point.y - box.y - textTop(row, box.height, block.height))
+            ?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+    }
+
     private fun isClickable(point: Point): Boolean {
         val index = rowAt(point.y)
         if (index < 0) return false
+        if (pillBounds(index)?.contains(point) == true || webLinkAt(index, point) != null) return true
         return when (rows[index]) {
-            is Row.ItemRow -> pillBounds(index)?.contains(point) == true
             is Row.Fold -> true
             is Row.CardHeader -> onChevron(index, point.x)
             else -> false
@@ -722,7 +731,11 @@ internal class ChecklistView : JComponent(), Scrollable {
             if (index < 0 || index == editingIndex) return
             val row = rows[index]
             if (pillBounds(index)?.contains(e.point) == true) {
-                if (e.clickCount == 1) onToggle((row as Row.ItemRow).item)
+                if (e.clickCount == 1) onToggle(row)
+                return
+            }
+            webLinkAt(index, e.point)?.let { url ->
+                if (e.clickCount == 1) BrowserUtil.browse(url)
                 return
             }
             when (row) {
@@ -746,6 +759,7 @@ internal class ChecklistView : JComponent(), Scrollable {
                 override fun actionPerformed(e: ActionEvent) = action()
             })
         }
+        bind("SPACE") { selectedRow?.takeIf { it.checked != null }?.let(onToggle) }
         bind("UP") { moveSelection(-1) }
         bind("DOWN") { moveSelection(1) }
         bind("HOME") { select(0) }

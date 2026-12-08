@@ -6,6 +6,7 @@ data class Span(
     val italic: Boolean = false,
     val code: Boolean = false,
     val strike: Boolean = false,
+    val link: String? = null,
 )
 
 /**
@@ -13,6 +14,9 @@ data class Span(
  * links and images reduced to their label, backslash escapes.
  */
 object InlineMarkdown {
+    private val webUrl = Regex("""https?://[^\s<>]+""", RegexOption.IGNORE_CASE)
+    private val autolink = Regex("""<(https?://[^\s<>]+)>""", RegexOption.IGNORE_CASE)
+
     fun parse(source: String): List<Span> {
         val out = ArrayList<Span>()
         scan(source, Span(""), out)
@@ -33,6 +37,8 @@ object InlineMarkdown {
         var i = 0
         while (i < s.length) {
             val c = s[i]
+            val auto = if (c == '<') autolink.matchAt(s, i) else null
+            val bare = if ((c == 'h' || c == 'H') && style.link == null) webUrl.matchAt(s, i) else null
             when {
                 c == '\\' && i + 1 < s.length && !s[i + 1].isLetterOrDigit() && !s[i + 1].isWhitespace() -> {
                     buffer.append(s[i + 1])
@@ -56,16 +62,32 @@ object InlineMarkdown {
 
                 c == '[' || (c == '!' && s.startsWith("![", i)) -> {
                     val open = if (c == '!') i + 1 else i
-                    val labelEnd = s.indexOf(']', open + 1)
-                    val urlEnd = if (labelEnd >= 0 && s.startsWith("(", labelEnd + 1)) s.indexOf(')', labelEnd + 2) else -1
+                    val labelEnd = closingBracket(s, open, '[', ']')
+                    val urlEnd = if (labelEnd >= 0 && s.startsWith("(", labelEnd + 1)) closingBracket(s, labelEnd + 1, '(', ')') else -1
                     if (urlEnd < 0) {
                         buffer.append(c)
                         i++
                     } else {
                         flush()
-                        scan(s.substring(open + 1, labelEnd), style, out)
+                        val destination = s.substring(labelEnd + 2, urlEnd).trim().substringBefore(' ').removeSurrounding("<", ">")
+                        scan(s.substring(open + 1, labelEnd), if (c == '!') style else style.copy(link = destination), out)
                         i = urlEnd + 1
                     }
+                }
+
+                auto != null -> {
+                    flush()
+                    val url = auto.groupValues[1]
+                    emit(out, style.copy(text = url, link = url))
+                    i = auto.range.last + 1
+                }
+
+                bare != null -> {
+                    flush()
+                    var url = bare.value.trimEnd('.', ',', ';', ':', '!', '?')
+                    while (url.endsWith(')') && url.count { it == ')' } > url.count { it == '(' }) url = url.dropLast(1)
+                    emit(out, style.copy(text = url, link = url))
+                    i += url.length
                 }
 
                 c == '*' || c == '_' || c == '~' -> {
@@ -93,6 +115,20 @@ object InlineMarkdown {
             }
         }
         flush()
+    }
+
+    private fun closingBracket(s: String, start: Int, open: Char, close: Char): Int {
+        var depth = 1
+        var i = start + 1
+        while (i < s.length) {
+            when (s[i]) {
+                '\\' -> i++
+                open -> depth++
+                close -> if (--depth == 0) return i
+            }
+            i++
+        }
+        return -1
     }
 
     /** Index of the closing delimiter run for the one opening at [open], or -1. */

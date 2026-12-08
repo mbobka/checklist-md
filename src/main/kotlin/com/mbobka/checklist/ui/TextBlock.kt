@@ -20,6 +20,7 @@ internal data class Run(
     val code: Boolean = false,
     val strike: Boolean = false,
     val color: Color? = null,
+    val link: String? = null,
 )
 
 /**
@@ -57,6 +58,7 @@ internal class TextBlock(private val runs: List<Run>, val font: Font) {
                 if (style != 0) runFont = runFont.deriveFont(runFont.style or style)
                 attributed.addAttribute(TextAttribute.FONT, runFont, start, end)
                 run.color?.let { attributed.addAttribute(TextAttribute.FOREGROUND, it, start, end) }
+                if (run.link != null) attributed.addAttribute(TextAttribute.UNDERLINE, TextAttribute.UNDERLINE_ON, start, end)
                 if (run.strike) attributed.addAttribute(TextAttribute.STRIKETHROUGH, TextAttribute.STRIKETHROUGH_ON, start, end)
             }
             start = end
@@ -65,6 +67,20 @@ internal class TextBlock(private val runs: List<Run>, val font: Font) {
         val result = ArrayList<TextLayout>()
         while (measurer.position < plainText.length) result += measurer.nextLayout(max(1, width).toFloat())
         layouts = result
+    }
+
+    fun linkAt(x: Int, y: Int): String? {
+        if (x < 0 || y < 0 || lineHeight == 0) return null
+        val line = y / lineHeight
+        val layout = layouts.getOrNull(line) ?: return null
+        if (x >= layout.advance) return null
+        var offset = layout.hitTestChar(x.toFloat(), (y % lineHeight - ascent).toFloat()).charIndex
+        for (i in 0 until line) offset += layouts[i].characterCount
+        for (run in runs) {
+            if (offset < run.text.length) return run.link
+            offset -= run.text.length
+        }
+        return null
     }
 
     /** Draws the lines from ([x], [y]) down; runs without their own colour use [color]. */

@@ -34,7 +34,7 @@ import kotlin.math.ceil
 
 /**
  * The field for new entries at the bottom of the panel: a few lines tall, so that a long item can be read while it
- * is typed. Enter (or the plus) submits; an entry is one line of Markdown, so there is no line break to insert.
+ * is typed. Enter (or the arrow) submits; an entry is one line of Markdown, so there is no line break to insert.
  * Esc clears the text, and on an empty field falls through to the tool window.
  */
 internal class ItemInput(private val onSubmit: () -> Unit) : JPanel(BorderLayout()) {
@@ -55,7 +55,7 @@ internal class ItemInput(private val onSubmit: () -> Unit) : JPanel(BorderLayout
         area.lineWrap = true
         area.wrapStyleWord = true
         area.isOpaque = false
-        area.border = JBUI.Borders.empty(TEXT_PADDING, 0, TEXT_PADDING, 8)
+        area.border = JBUI.Borders.empty(TEXT_PADDING, 10, TEXT_PADDING, 0)
 
         scroll.border = JBUI.Borders.empty()
         scroll.viewportBorder = null
@@ -63,18 +63,18 @@ internal class ItemInput(private val onSubmit: () -> Unit) : JPanel(BorderLayout
         scroll.viewport.isOpaque = false
         scroll.horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
 
-        val plus = JBLabel(AllIcons.General.Add)
-        plus.toolTipText = message("input.add.tooltip")
-        plus.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-        plus.border = JBUI.Borders.empty(TEXT_PADDING, 10, 0, 8)
-        plus.addMouseListener(object : MouseAdapter() {
+        val submitButton = JBLabel(AllIcons.Actions.MoveUp)
+        submitButton.toolTipText = message("input.add.tooltip")
+        submitButton.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        submitButton.border = JBUI.Borders.empty(TEXT_PADDING, 10, 0, 8)
+        submitButton.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) = submit()
         })
-        val plusColumn = JPanel(BorderLayout())
-        plusColumn.isOpaque = false
-        plusColumn.add(plus, BorderLayout.NORTH)
+        val buttonColumn = JPanel(BorderLayout())
+        buttonColumn.isOpaque = false
+        buttonColumn.add(submitButton, BorderLayout.NORTH)
 
-        add(plusColumn, BorderLayout.WEST)
+        add(buttonColumn, BorderLayout.EAST)
         add(scroll, BorderLayout.CENTER)
 
         object : DumbAwareAction() {

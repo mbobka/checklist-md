@@ -14,7 +14,15 @@ data class EditResult(val edit: TextEdit, val focusLine: Int)
  */
 object ChecklistEdits {
     private const val DEFAULT_MARKER = "-"
-    private val HEADING_LINE = Regex("""^( {0,3}#{1,6}[ \t]+)(.*?)((?:[ \t]+#+)?[ \t]*)$""")
+
+    fun toggleSection(checklist: Checklist, section: Section): EditResult? {
+        if (section.children.isNotEmpty()) return null
+        val lines = checklist.lines
+        val match = ChecklistParser.HEADING.matchEntire(lines.content(section.line)) ?: return null
+        val start = lines.start(section.line) + match.groupValues[1].length
+        val marker = match.groupValues[3]
+        return EditResult(TextEdit(start, start + marker.length, if (section.checked) "" else "[x] "), section.line)
+    }
 
     fun toggle(item: Item): EditResult =
         EditResult(TextEdit(item.checkOffset, item.checkOffset + 1, if (item.checked) " " else "x"), item.line)
@@ -73,7 +81,12 @@ object ChecklistEdits {
         val focus = newLines.size
         newLines.add(itemLine("", DEFAULT_MARKER, clean))
         if (at < lines.count && !lines.isBlank(at)) newLines.add("")
-        return insert(lines, at, newLines, focus)
+        val insertion = insert(lines, at, newLines, focus)
+        if (!section.checked || section.children.isNotEmpty()) return insertion
+        // Adding the first task reopens a completed section in the same undoable edit.
+        val uncheck = toggleSection(checklist, section)!!.edit
+        val between = checklist.text.substring(uncheck.end, insertion.edit.start)
+        return insertion.copy(edit = TextEdit(uncheck.start, insertion.edit.end, between + insertion.edit.replacement))
     }
 
     /** Adds a top-level item after the last non-blank line of the text. */
@@ -93,8 +106,8 @@ object ChecklistEdits {
         val title = sanitize(newTitle)
         if (title.isEmpty() || title == section.title) return null
         val lines = checklist.lines
-        val match = HEADING_LINE.matchEntire(lines.content(section.line)) ?: return null
-        val group = match.groups[2]!!
+        val match = ChecklistParser.HEADING.matchEntire(lines.content(section.line)) ?: return null
+        val group = match.groups[4]!!
         val start = lines.start(section.line) + group.range.first
         return EditResult(TextEdit(start, start + group.value.length, title), section.line)
     }

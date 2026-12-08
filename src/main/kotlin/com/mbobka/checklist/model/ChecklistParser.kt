@@ -5,7 +5,7 @@ package com.mbobka.checklist.model
  * fenced code) is skipped but still counts when working out where an item's block ends.
  */
 object ChecklistParser {
-    private val HEADING = Regex("""^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$""")
+    internal val HEADING = Regex("""^( {0,3}(#{1,6})[ \t]+)(\[[xX]][ \t]+)?(.*?)((?:[ \t]+#+)?[ \t]*)$""")
     private val ITEM = Regex("""^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\[([ xX])][ \t]+(.*)$""")
     private val FENCE = Regex("""^[ \t]*(`{3,}|~{3,})""")
     internal val LIST_ITEM = Regex("""^[ \t]*([-*+]|\d{1,9}[.)])[ \t]""")
@@ -40,9 +40,9 @@ object ChecklistParser {
             when {
                 heading != null -> {
                     closeItems(0)
-                    val level = heading.groupValues[1].length
+                    val level = heading.groupValues[2].length
                     while (sections.last().level >= level) sections.removeLast()
-                    val section = SectionBuilder(level, heading.groupValues[2].trim(), i)
+                    val section = SectionBuilder(level, heading.groupValues[4].trim(), i, heading.groups[3] != null)
                     sections.last().children.add(section)
                     sections.addLast(section)
                 }
@@ -93,9 +93,9 @@ object ChecklistParser {
         fun build(): Node
     }
 
-    private class SectionBuilder(val level: Int, val title: String, val line: Int) : Builder {
+    private class SectionBuilder(val level: Int, val title: String, val line: Int, val checked: Boolean = false) : Builder {
         val children = ArrayList<Builder>()
-        override fun build(): Section = Section(level, title, line, children.map { it.build() })
+        override fun build(): Section = Section(level, title, line, children.map { it.build() }, checked)
     }
 
     private class ItemBuilder(

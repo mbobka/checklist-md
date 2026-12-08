@@ -41,7 +41,16 @@ class InlineMarkdownTest {
     @Test
     fun linksAndImagesKeepTheLabel() {
         assertEquals("see docs and logo", InlineMarkdown.plain("see [docs](https://example.com/a_b) and ![logo](x.png)"))
-        assertEquals(listOf(Span("the "), Span("guide", bold = true)), InlineMarkdown.parse("[the **guide**](url)"))
+        assertEquals(listOf(Span("the ", link = "url"), Span("guide", bold = true, link = "url")), InlineMarkdown.parse("[the **guide**](url)"))
+    }
+
+    @Test
+    fun linksPreserveTheirTargets() {
+        val url = "https://example.com/a_(b)"
+        assertEquals(listOf(Span("details", link = url)), InlineMarkdown.parse("[details]($url)"))
+        assertEquals(listOf(Span(url, link = url)), InlineMarkdown.parse("<$url>"))
+        assertEquals(listOf(Span(url, link = url), Span(".")), InlineMarkdown.parse("$url."))
+        assertEquals(listOf(Span(url, code = true)), InlineMarkdown.parse("`$url`"))
     }
 
     @Test

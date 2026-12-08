@@ -338,7 +338,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
     fun testWithNothingSelectedTheInputAddsASection() {
         load("Intro\n")
         val panel = createPanel()
-        assertTrue(hint(panel), hint(panel).startsWith("Add new section…"))
+        assertTrue(hint(panel), hint(panel).startsWith("Enter a section title"))
         submit(panel.input, "  ")
         submit(panel.input, "First")
         assertEquals("Intro\n\n# First\n", Files.readString(file))
@@ -348,15 +348,34 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         assertEquals("Intro\n\n# First\n\n- [ ] item\n", Files.readString(file))
     }
 
+    fun testEmptySectionCanBeCompletedAndReopened() {
+        load("# Root\n## Work\n### Review ###\n## Other\n")
+        val panel = createPanel()
+        val index = indexOf(panel, "Review")
+        val pill = runInEdtAndGet { panel.view.pillBounds(index)!! }
+        mouse(panel, MouseEvent.MOUSE_PRESSED, pill.centerX.toInt(), pill.centerY.toInt())
+        mouse(panel, MouseEvent.MOUSE_CLICKED, pill.centerX.toInt(), pill.centerY.toInt())
+        assertEquals("# Root\n## Work\n### [x] Review ###\n## Other\n", Files.readString(file))
+        assertEquals("1 / 2", runInEdtAndGet { panel.countText })
+        runInEdtAndWait { panel.toggleSelected() }
+        assertEquals("# Root\n## Work\n### Review ###\n## Other\n", Files.readString(file))
+
+        select(panel, "Other")
+        runInEdtAndWait { panel.toggleSelected() }
+        submit(panel.input, "task")
+        assertEquals("# Root\n## Work\n### Review ###\n## Other\n\n- [ ] task\n", Files.readString(file))
+        assertEquals("0 / 2", runInEdtAndGet { panel.countText })
+    }
+
     fun testEmptySectionHasNoChevron() {
         load("# Empty\n\n# Full\n- [ ] a\n")
         val panel = createPanel()
         // A click where the chevron would be only selects the empty section.
         click(panel, indexOf(panel, "Empty"), dx = 8)
-        assertEquals("[Empty 0/0]\n--\n[Full 0/1]\n[ ] a", dump(panel))
+        assertEquals("[Empty 0/1]\n--\n[Full 0/1]\n[ ] a", dump(panel))
         assertEquals(indexOf(panel, "Empty"), runInEdtAndGet { panel.view.selectedIndex })
         click(panel, indexOf(panel, "Full"), dx = 8)
-        assertEquals("[Empty 0/0]\n--\n[Full 0/1] +", dump(panel))
+        assertEquals("[Empty 0/1]\n--\n[Full 0/1] +", dump(panel))
     }
 
     fun testNewSectionUnderAHiddenHeadingBecomesACard() {
@@ -364,7 +383,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         val panel = createPanel()
         submit(panel.input, "Later")
         assertEquals("# Checklist\n- [ ] a\n\n## Later\n", Files.readString(file))
-        assertEquals("[ ] a\n--\n[Later 0/0]", dump(panel))
+        assertEquals("[ ] a\n--\n[Later 0/1]", dump(panel))
     }
 
     fun testSelectedSectionGetsItems() {
@@ -398,7 +417,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         load("# A\n- [ ] a\n## Sub\n- [ ] s\n# B\n")
         val panel = createPanel()
         runInEdtAndWait { panel.view.startInsertIntoSection(indexOf(panel, "A")) }
-        assertEquals("[A 0/2]\n[ ] a\n(new)\n## Sub 0/1\n[ ] s\n--\n[B 0/0]", dump(panel))
+        assertEquals("[A 0/2]\n[ ] a\n(new)\n## Sub 0/1\n[ ] s\n--\n[B 0/1]", dump(panel))
         runInEdtAndWait {
             panel.view.editorArea.text = "x"
             panel.view.commitEdit()
@@ -415,7 +434,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         mouse(panel, MouseEvent.MOUSE_PRESSED, last.x + 20, last.y + last.height + 60)
         mouse(panel, MouseEvent.MOUSE_CLICKED, last.x + 20, last.y + last.height + 60)
         assertEquals(-1, runInEdtAndGet { panel.view.selectedIndex })
-        assertTrue(hint(panel), hint(panel).startsWith("Add new section…"))
+        assertTrue(hint(panel), hint(panel).startsWith("Enter a section title"))
         // The click leaves the caret alone: it does not jump into the field.
         assertFalse(runInEdtAndGet { panel.input.area.hasFocus() })
     }

@@ -126,6 +126,11 @@ class ChecklistService(private val project: Project, private val scope: Coroutin
     }
 
     @RequiresEdt
+    fun toggle(section: Section): Int? = edit(ChecklistBundle.message("command.toggle")) { checklist ->
+        checklist.resolve(section)?.let { ChecklistEdits.toggleSection(checklist, it) }
+    }
+
+    @RequiresEdt
     fun toggle(item: Item): Int? = edit(ChecklistBundle.message("command.toggle")) { checklist ->
         checklist.resolve(item)?.let(ChecklistEdits::toggle)
     }

@@ -124,9 +124,7 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         val snapshot = service.snapshot
         val checklist = snapshot.checklist
         // The file's title: its only top-level heading, written as its very first line.
-        val lines = checklist.lines
-        val firstLine = (0 until lines.count).firstOrNull { !lines.isBlank(it) }
-        hiddenRoot = (checklist.roots.singleOrNull() as? Section)?.takeIf { it.line == firstLine }
+        hiddenRoot = checklist.documentTitle
         val shown = hiddenRoot?.children ?: checklist.roots
         view.setRows(RowModel.build(shown, RowState(hideCompleted, collapsedCards, expandedFolds)))
         progress.update(checklist.done, checklist.total)
@@ -231,10 +229,18 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         ApplicationManager.getApplication().invokeLater(action, ModalityState.stateForComponent(view), project.disposed)
     }
 
-    private fun toggle(item: Item) = afterEdit(service.toggle(item))
+    private fun toggle(row: Row) {
+        if (view.isEditing || row.checked == null) return
+        when (row) {
+            is Row.ItemRow -> afterEdit(service.toggle(row.item))
+            is Row.CardHeader -> afterEdit(service.toggle(row.section))
+            is Row.SubHeader -> afterEdit(service.toggle(row.section))
+            else -> Unit
+        }
+    }
 
     internal fun toggleSelected() {
-        selectedItem()?.let(::toggle)
+        view.selectedRow?.let(::toggle)
     }
 
     /**
@@ -251,7 +257,7 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
     }
 
     private fun removeSection(section: Section, items: Int, confirm: (Section, Int) -> Boolean) {
-        if (items > 0 && !confirm(section, items)) return
+        if (section.children.isNotEmpty() && items > 0 && !confirm(section, items)) return
         afterEdit(service.deleteSection(section))
     }
 
@@ -300,13 +306,13 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
             override fun update(e: AnActionEvent) {
-                val item = selectedItem()
-                e.presentation.isEnabled = item != null
-                e.presentation.text = message(if (item?.checked == true) "action.mark.not.done" else "action.mark.done")
+                val checked = view.selectedRow?.checked
+                e.presentation.isEnabled = checked != null && !view.isEditing
+                e.presentation.text = message(if (checked == true) "action.mark.not.done" else "action.mark.done")
             }
 
             override fun actionPerformed(e: AnActionEvent) = toggleSelected()
-        }.also { it.registerCustomShortcutSet(CustomShortcutSet.fromString("SPACE"), view) }
+        }
 
         val rename = action("action.rename", AllIcons.Actions.Edit, "F2", ::canRename) { renameSelected() }
         val addSectionAction = action("action.add.section", null, null, hasFile) { view.startInsertSection() }

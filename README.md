@@ -23,13 +23,13 @@ Install: **Settings | Plugins | Marketplace**, search for **CHECKLIST.md**.
 Plain text, plain bullets and fenced code blocks are left alone and kept in the file.
 ```
 
-Inline `**bold**`, `*italic*`, `~~strike~~` and `` `code` `` are shown styled; links show their label.
+Inline `**bold**`, `*italic*`, `~~strike~~` and `` `code` `` are shown styled; link labels are underlined. Click an HTTP or HTTPS link to open it in the browser.
 
 ## Using it
 
 | Action | How |
 |---|---|
-| Mark done / not done | hover a row and click **Done** / **Undo**, or press Space |
+| Mark an item or empty section done / not done | hover a row and click **Done** / **Undo**, or press Space |
 | Rename an item or a section | double click, F2 — edited in place: Enter or a click elsewhere saves, Esc cancels |
 | Add an item after the selected item or into the selected section; a section at the end when nothing is selected | the field at the bottom, Enter (click the empty space below the cards to select nothing) |
 | Add an item right after the selected one / nested in it / into the selected section | context menu, Insert / Alt+Insert |
@@ -47,6 +47,8 @@ row per card; shown, they are greyed out and struck through. Long items wrap to 
 the file starts with its only top-level heading (a title such as `# Checklist`), that heading gets no card of its
 own: its items and subheadings are shown directly. The header shows the overall `3 / 7` count, the thin line under
 it the overall progress.
+
+An empty section counts as one task. Marking it done writes `[x]` before its heading text (for example `## [x] Review`). Adding its first item reopens it and progress follows its items.
 
 Every change is one undoable command in the file's editor and is saved to disk immediately. The panel follows the
 file: edits in the editor, `git checkout` or other tools show up right away. If the file does not exist, the panel
