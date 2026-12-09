@@ -12,20 +12,26 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.guessProjectDir
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.SimpleToolWindowPanel
 import com.intellij.ui.JBColor
 import com.intellij.ui.PopupHandler
 import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.SimpleTextAttributes
+import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.JBUI
 import org.jetbrains.annotations.PropertyKey
 import com.mbobka.checklist.ChecklistBundle.message
 import com.mbobka.checklist.ChecklistConfigurable
+import com.mbobka.checklist.ChecklistIcons
 import com.mbobka.checklist.ChecklistService
 import com.mbobka.checklist.ChecklistSettings
 import com.mbobka.checklist.model.ChecklistEdits
@@ -33,10 +39,16 @@ import com.mbobka.checklist.model.InlineMarkdown
 import com.mbobka.checklist.model.Item
 import com.mbobka.checklist.model.Section
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Dimension
+import java.awt.Font
 import java.awt.Graphics
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
 import javax.swing.Icon
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.ScrollPaneConstants
 
@@ -60,13 +72,19 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
     internal val view = ChecklistView()
 
     /**
-     * Always-visible field at the bottom. Enter adds an item after the selected item, an item into the selected
+     * Field at the bottom of the checklist. Enter adds an item after the selected item, an item into the selected
      * section, or a new section at the end when nothing is selected.
      */
     internal val input = ItemInput { addFromInput() }
 
     private val progress = ProgressLine()
     private val scrollPane = ScrollPaneFactory.createScrollPane(view, true)
+    private val centerLayout = CardLayout()
+    private val center = JPanel(centerLayout)
+    private val missingFileTitle = JLabel().apply { font = font.deriveFont(Font.BOLD) }
+    internal val createFileButton = object : JButton() {
+        override fun isDefaultButton() = true
+    }.apply { addActionListener { createFile() } }
 
     /** "3 / 7", or empty when there is nothing to count; shown in the tool window header. */
     internal var countText: String = ""
@@ -109,10 +127,27 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         footer.add(input, BorderLayout.CENTER)
 
         val content = JPanel(BorderLayout())
+        val missingFile = JPanel(GridBagLayout()).apply {
+            background = JBUI.CurrentTheme.ToolWindow.background()
+            val constraints = GridBagConstraints().apply { gridx = 0 }
+            add(JLabel(ChecklistIcons.MissingFile), constraints)
+            constraints.insets = JBUI.insetsTop(10)
+            add(missingFileTitle, constraints)
+            constraints.insets = JBUI.insetsTop(8)
+            add(JLabel(message("empty.no.file.hint")).apply {
+                foreground = JBUI.CurrentTheme.ContextHelp.FOREGROUND
+            }, constraints)
+            constraints.insets = JBUI.insetsTop(16)
+            add(createFileButton, constraints)
+            constraints.insets = JBUI.insetsTop(8)
+            add(ActionLink(message("empty.use.another.file")) { chooseFile() }, constraints)
+        }
         content.add(progress, BorderLayout.NORTH)
         content.add(scrollPane, BorderLayout.CENTER)
         content.add(footer, BorderLayout.SOUTH)
-        setContent(content)
+        center.add(content, "checklist")
+        center.add(missingFile, "missing")
+        setContent(center)
 
         service.addListener(parent) { rebuild() }
         rebuild()
@@ -146,14 +181,14 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
 
     private fun updateEmptyText() {
         val snapshot = service.snapshot
-        val fileName = ChecklistSettings.getInstance(project).filePath
         val text = view.emptyText
         text.clear()
+        centerLayout.show(center, if (snapshot.file == null) "missing" else "checklist")
         when {
             snapshot.file == null -> {
-                text.appendText(message("empty.no.file", fileName), SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES)
-                text.appendLine(message("empty.no.file.hint"), SimpleTextAttributes.GRAYED_ATTRIBUTES, null)
-                text.appendLine(message("empty.create.file", fileName), SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { createFile() }
+                val fileName = ChecklistSettings.getInstance(project).filePath
+                missingFileTitle.text = message("empty.no.file", fileName)
+                createFileButton.text = message("empty.create.file", fileName)
             }
 
             snapshot.checklist.total == 0 -> {
@@ -281,6 +316,16 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
             message("error.create.message", ChecklistSettings.getInstance(project).filePath, error),
             message("error.create.title"),
         )
+    }
+
+    private fun chooseFile() {
+        val directory = project.guessProjectDir()
+        val descriptor = FileChooserDescriptorFactory.singleFile()
+        FileChooser.chooseFile(descriptor, project, directory) { file ->
+            ChecklistSettings.getInstance(project).filePath =
+                directory?.let { VfsUtilCore.getRelativePath(file, it) } ?: file.path
+            service.settingsChanged()
+        }
     }
 
     private fun canMove(delta: Int): Boolean {

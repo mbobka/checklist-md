@@ -491,10 +491,17 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         assertEquals("# Checklist\n\n## first\n", Files.readString(file))
     }
 
-    fun testEmptyViewWithoutFile() {
+    fun testCreateButtonInEmptyViewCreatesFile() {
         runBlocking { service.reload(refresh = true) }
         val panel = createPanel()
         assertEquals("", dump(panel))
-        assertTrue(runInEdtAndGet { panel.view.emptyText.text }.contains("CHECKLIST.md"))
+        runInEdtAndWait {
+            val button = panel.createFileButton
+            assertTrue(button.parent.isVisible)
+            assertEquals("Create $file", button.text)
+            button.doClick(0)
+            assertFalse(button.parent.isVisible)
+        }
+        assertEquals("# Checklist\n", Files.readString(file))
     }
 }
