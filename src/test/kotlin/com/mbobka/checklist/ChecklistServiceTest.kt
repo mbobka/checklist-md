@@ -45,7 +45,7 @@ class ChecklistServiceTest : BasePlatformTestCase() {
 
     private fun item(text: String): Item = service.snapshot.checklist.items.single { it.text == text }
 
-    private fun onDisk(): String = Files.readString(file)
+    private fun onDisk(): String = service.readFromDisk(file)
 
     /** Reloads until [condition] holds: the IDE picks up external changes asynchronously. */
     private fun waitFor(condition: () -> Boolean) {

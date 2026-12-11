@@ -2,10 +2,12 @@ package com.mbobka.checklist.ui
 
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.ui.UISettings
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonShortcuts
 import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.DocumentAdapter
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBTextArea
@@ -18,7 +20,10 @@ import com.intellij.util.ui.UIUtil
 import com.mbobka.checklist.ChecklistBundle.message
 import com.mbobka.checklist.model.InlineMarkdown
 import com.mbobka.checklist.model.Item
+import com.mbobka.checklist.model.ItemPlace
+import com.mbobka.checklist.model.Node
 import com.mbobka.checklist.model.Section
+import com.mbobka.checklist.model.SectionPlace
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Cursor
@@ -34,6 +39,7 @@ import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.dnd.DragSource
 import java.awt.font.FontRenderContext
 import java.awt.geom.Ellipse2D
 import java.awt.geom.Path2D
@@ -50,9 +56,9 @@ import kotlin.math.max
 
 /**
  * The checklist itself: cards of rows, painted by hand so that every size matches the design. Long text wraps to
- * the width; items show a Done / Undo button on hover; double click renames an item or a heading in place.
- * The view only reports what the user did through the `on…` callbacks; the panel changes the file and hands
- * back new rows with [setRows].
+ * the width; items show a Done / Undo button on hover; double click renames an item or a heading in place; items and
+ * headings can be dragged to another place. The view only reports what the user did through the `on…` callbacks;
+ * the panel changes the file and hands back new rows with [setRows].
  */
 internal class ChecklistView : JComponent(), Scrollable {
     var rows: List<Row> = emptyList()
@@ -60,6 +66,9 @@ internal class ChecklistView : JComponent(), Scrollable {
     private var boxes: List<Rectangle> = emptyList()
     private var blocks: List<TextBlock?> = emptyList()
     private var cardRects: List<Rectangle> = emptyList()
+
+    /** The card index ([Row.card]) of each of [cardRects]. */
+    private var cardIds: List<Int> = emptyList()
     private var totalHeight = 0
     private var layoutWidth = -1
     private var layoutContext: FontRenderContext? = null
@@ -78,6 +87,10 @@ internal class ChecklistView : JComponent(), Scrollable {
     var onInsert: (Item, Boolean, String) -> Unit = { _, _, _ -> }
     var onInsertIntoSection: (Section, String) -> Unit = { _, _ -> }
     var onInsertSection: (Section?, String) -> Unit = { _, _ -> }
+    var onDropItem: (Item, ItemPlace) -> Unit = { _, _ -> }
+    var onDropSection: (Section, SectionPlace) -> Unit = { _, _ -> }
+    var onMergeSection: (Section, Section) -> Unit = { _, _ -> }
+    var onSplitItem: (Item, SectionPlace) -> Unit = { _, _ -> }
     var onSelectionChanged: () -> Unit = {}
 
     val emptyText: StatusText = object : StatusText(this) {
@@ -96,11 +109,46 @@ internal class ChecklistView : JComponent(), Scrollable {
     private class InsertingIntoSection(val section: Section) : Editing
     private class InsertingSection(val after: Section?) : Editing
 
+    /** A press on a draggable row; it becomes a drag once the mouse has moved far enough with the button held. */
+    private class Drag(val row: Row, val start: Point) {
+        var active = false
+        var drop: Drop? = null
+    }
+
+    /**
+     * Where a drag would land: [item] for a dragged item moved among items, [split] for a dragged item becoming a
+     * section there, [section] for a dragged heading moved next to another one (all marked by a line at [y]), or
+     * [merge] for a dragged heading merged into that section (marked by a frame of [height] around it, with
+     * corners of [arc]).
+     */
+    private class Drop(
+        val item: ItemPlace? = null,
+        val split: SectionPlace? = null,
+        val section: SectionPlace? = null,
+        val merge: Section? = null,
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int = 0,
+        val arc: Int = 0,
+    )
+
+    private var drag: Drag? = null
+
+    /** The mouse release that ended a drag may still be followed by a click; that click does nothing. */
+    private var clickAfterDrag = false
+
+    val isDragging: Boolean get() = drag?.active == true
+
     init {
         isFocusable = true
         isOpaque = true
         layout = null
         background = BACKGROUND
+        // Tab and Shift+Tab indent and outdent the selected item instead of moving the focus.
+        focusTraversalKeysEnabled = false
+        // While dragging, keep scrolling when the mouse is held above or below the visible part.
+        autoscrolls = true
 
         editorArea.lineWrap = true
         editorArea.wrapStyleWord = true
@@ -137,6 +185,16 @@ internal class ChecklistView : JComponent(), Scrollable {
             override fun focusLost(e: FocusEvent) = repaint()
         })
         installKeys()
+        // Esc while dragging leaves everything where it was; otherwise it goes on to the tool window as usual.
+        object : DumbAwareAction() {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+            override fun update(e: AnActionEvent) {
+                e.presentation.isEnabled = isDragging
+            }
+
+            override fun actionPerformed(e: AnActionEvent) = cancelDrag()
+        }.registerCustomShortcutSet(CommonShortcuts.ESCAPE, this)
     }
 
     override fun updateUI() {
@@ -151,6 +209,7 @@ internal class ChecklistView : JComponent(), Scrollable {
     /** Replaces the rows; keeps the selection on the row with the same key. */
     fun setRows(newRows: List<Row>) {
         if (editing != null) stopEditing()
+        cancelDrag()
         val key = rows.getOrNull(selectedIndex)?.key
         rows = newRows
         selectedIndex = if (key == null) -1 else newRows.indexOfFirst { it.key == key }
@@ -180,6 +239,12 @@ internal class ChecklistView : JComponent(), Scrollable {
         selectedIndex = -1
         repaint()
         onSelectionChanged()
+    }
+
+    /** Scrolls the row of [line] of the file into view, leaving the selection as it is. */
+    fun scrollToLine(line: Int) {
+        val index = rows.indexOfFirst { it.line == line }
+        boxes.getOrNull(index)?.let { scrollRectToVisible(Rectangle(it)) }
     }
 
     val selectedRow: Row? get() = rows.getOrNull(selectedIndex)
@@ -357,6 +422,7 @@ internal class ChecklistView : JComponent(), Scrollable {
         val boxes = ArrayList<Rectangle>(rows.size)
         val blocks = ArrayList<TextBlock?>(rows.size)
         val cards = ArrayList<Rectangle>()
+        val cardIds = ArrayList<Int>()
         var y = JBUI.scale(TOP_PADDING)
         var card = Int.MIN_VALUE
         var cardTop = 0
@@ -365,6 +431,7 @@ internal class ChecklistView : JComponent(), Scrollable {
                 if (card != Int.MIN_VALUE) {
                     y += JBUI.scale(CARD_PADDING_BOTTOM)
                     cards += Rectangle(cardX, cardTop, cardWidth, y - cardTop)
+                    cardIds += card
                     y += JBUI.scale(CARD_GAP)
                 }
                 card = row.card
@@ -388,10 +455,12 @@ internal class ChecklistView : JComponent(), Scrollable {
         if (card != Int.MIN_VALUE) {
             y += JBUI.scale(CARD_PADDING_BOTTOM)
             cards += Rectangle(cardX, cardTop, cardWidth, y - cardTop)
+            cardIds += card
         }
         this.boxes = boxes
         this.blocks = blocks
         this.cardRects = cards
+        this.cardIds = cardIds
         totalHeight = y + JBUI.scale(BOTTOM_PADDING)
         layoutWidth = width
         layoutContext = context
@@ -536,6 +605,7 @@ internal class ChecklistView : JComponent(), Scrollable {
             g2.color = CARD_BACKGROUND
             for (card in cardRects) g2.fillRoundRect(card.x, card.y, card.width, card.height, arc, arc)
             for (index in rows.indices) paintRow(g2, index)
+            drag?.takeIf { it.active }?.drop?.let { paintDrop(g2, it) }
         } finally {
             g2.dispose()
         }
@@ -640,6 +710,30 @@ internal class ChecklistView : JComponent(), Scrollable {
         g.drawSnapped(text, bounds.x + (bounds.width - fm.stringWidth(text)) / 2, bounds.y + (bounds.height - fm.height) / 2 + fm.ascent)
     }
 
+    /**
+     * Where a drag lands: a frame around the section it merges into, or the insertion line, with a small ring where
+     * the dropped row's text will start.
+     */
+    private fun paintDrop(g: Graphics2D, drop: Drop) {
+        val r = JBUIScale.scale(3f)
+        val thickness = JBUIScale.scale(2f)
+        if (drop.merge != null) {
+            val arc = drop.arc.toFloat()
+            g.color = ColorUtil.withAlpha(FOCUS_COLOR, MERGE_FILL_ALPHA)
+            g.fill(RoundRectangle2D.Float(drop.x.toFloat(), drop.y.toFloat(), drop.width.toFloat(), drop.height.toFloat(), arc, arc))
+            g.color = FOCUS_COLOR
+            g.stroke = BasicStroke(thickness)
+            val inset = thickness / 2
+            g.draw(RoundRectangle2D.Float(drop.x + inset, drop.y + inset, drop.width - thickness, drop.height - thickness, arc, arc))
+            return
+        }
+        g.color = FOCUS_COLOR
+        g.stroke = BasicStroke(JBUIScale.scale(1.5f))
+        g.draw(Ellipse2D.Float(drop.x - r, drop.y - r, 2 * r, 2 * r))
+        val lineWidth = (drop.width - r).coerceAtLeast(0f)
+        g.fill(RoundRectangle2D.Float(drop.x + r, drop.y - thickness / 2, lineWidth, thickness, thickness, thickness))
+    }
+
     private fun paintChevron(g: Graphics2D, centerX: Int, centerY: Int, expanded: Boolean) {
         val s = JBUIScale.scale(3.5f)
         val path = Path2D.Float()
@@ -714,18 +808,56 @@ internal class ChecklistView : JComponent(), Scrollable {
 
         override fun mouseExited(e: MouseEvent) {
             setHovered(-1)
-            cursor = Cursor.getDefaultCursor()
+            if (!isDragging) cursor = Cursor.getDefaultCursor()
         }
 
         override fun mousePressed(e: MouseEvent) {
+            clickAfterDrag = false
             val index = rowAt(e.y)
             if (index == editingIndex && index >= 0) return
             // Taking the focus also confirms an edit in progress (the field loses focus).
             requestFocusInWindow()
             if (index >= 0) select(index) else if (!e.isPopupTrigger) clearSelection()
+            val row = rows.getOrNull(index)
+            drag = if (row != null && isDraggable(row) && SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger) Drag(row, e.point) else null
+        }
+
+        override fun mouseDragged(e: MouseEvent) {
+            val drag = drag ?: return
+            if (!drag.active) {
+                if (editing != null || e.point.distance(drag.start) < DragSource.getDragThreshold()) return
+                drag.active = true
+                setHovered(-1)
+                cursor = Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR)
+            }
+            // The rows may have been rebuilt under the drag (an edit confirmed by the press): then it lands nowhere.
+            drag.drop = if (rows.any { it === drag.row }) dropAt(drag.row, e.point) else null
+            scrollRectToVisible(Rectangle(e.x, e.y, 1, 1))
+            repaint()
+        }
+
+        override fun mouseReleased(e: MouseEvent) {
+            val drag = drag ?: return
+            this@ChecklistView.drag = null
+            if (!drag.active) return
+            clickAfterDrag = true
+            cursor = Cursor.getDefaultCursor()
+            repaint()
+            val drop = drag.drop ?: return
+            val row = drag.row
+            when {
+                row is Row.ItemRow && drop.item != null -> onDropItem(row.item, drop.item)
+                drop.section != null -> row.section?.let { onDropSection(it, drop.section) }
+                drop.merge != null -> row.section?.let { onMergeSection(it, drop.merge) }
+                row is Row.ItemRow && drop.split != null -> onSplitItem(row.item, drop.split)
+            }
         }
 
         override fun mouseClicked(e: MouseEvent) {
+            if (clickAfterDrag) {
+                clickAfterDrag = false
+                return
+            }
             if (!SwingUtilities.isLeftMouseButton(e)) return
             val index = rowAt(e.y)
             if (index < 0 || index == editingIndex) return
@@ -751,6 +883,172 @@ internal class ChecklistView : JComponent(), Scrollable {
             }
         }
     }
+
+    // ---- drag and drop ----
+
+    private fun isDraggable(row: Row): Boolean = row is Row.ItemRow || isHeader(row)
+
+    private fun isHeader(row: Row): Boolean = row is Row.CardHeader || row is Row.SubHeader
+
+    private fun cancelDrag() {
+        if (drag == null) return
+        val wasActive = isDragging
+        drag = null
+        if (wasActive) {
+            cursor = Cursor.getDefaultCursor()
+            repaint()
+        }
+    }
+
+    private fun dropAt(source: Row, point: Point): Drop? = when (source) {
+        is Row.ItemRow -> itemDrop(source.item, point)
+        is Row.CardHeader -> sectionDrop(source.section, point)
+        is Row.SubHeader -> sectionDrop(source.section, point)
+        else -> null
+    }
+
+    /** The row at [y], or the one below it when [y] falls between rows; the last row below all of them. */
+    private fun rowNear(y: Int): Int =
+        if (boxes.isEmpty()) -1 else boxes.indexOfFirst { y < it.y + it.height }.let { if (it < 0) boxes.lastIndex else it }
+
+    /**
+     * A place between sections at [point]: before a heading when over its upper half (or the gap above its card),
+     * after the last card when below everything; null anywhere else.
+     */
+    private fun placeBetweenSections(index: Int, point: Point): SectionPlace? {
+        val row = rows[index]
+        val box = boxes[index]
+        if (index == rows.lastIndex && point.y >= box.y + box.height) {
+            val lastCard = rows.lastOrNull { it is Row.CardHeader && it.card == row.card } ?: return null
+            return SectionPlace.After(lastCard.section!!)
+        }
+        return if (isHeader(row) && point.y < box.y + box.height / 2) SectionPlace.Before(row.section!!) else null
+    }
+
+    /**
+     * Between sections (see [placeBetweenSections]): split off into a section of its own there. Over the upper half
+     * of an item: before it. Over the lower half: after it, or before its first nested item when those are shown
+     * right below it. Over the lower half of a heading: first in that section.
+     */
+    private fun itemDrop(item: Item, point: Point): Drop? {
+        val index = rowNear(point.y).takeIf { it >= 0 } ?: return null
+        placeBetweenSections(index, point)?.let { place ->
+            val line = sectionLine(place) ?: return null
+            return Drop(split = place, x = line.x, y = line.y, width = line.width)
+        }
+        val row = rows[index]
+        val box = boxes[index]
+        val upper = point.y < box.y + box.height / 2
+        val place: ItemPlace
+        val y: Int
+        val depth: Int
+        when (row) {
+            is Row.ItemRow -> {
+                val next = rows.getOrNull(index + 1) as? Row.ItemRow
+                when {
+                    upper -> {
+                        place = ItemPlace.Before(row.item)
+                        y = box.y
+                        depth = row.depth
+                    }
+
+                    next != null && next.card == row.card && next.depth > row.depth -> {
+                        place = ItemPlace.Before(next.item)
+                        y = box.y + box.height
+                        depth = next.depth
+                    }
+
+                    else -> {
+                        place = ItemPlace.After(row.item)
+                        y = box.y + box.height
+                        depth = row.depth
+                    }
+                }
+            }
+
+            is Row.CardHeader, is Row.SubHeader -> {
+                place = ItemPlace.SectionStart(row.section!!)
+                y = box.y + box.height
+                depth = 0
+            }
+
+            else -> return null
+        }
+        val target = (place as? ItemPlace.Before)?.item ?: (place as? ItemPlace.After)?.item
+        if (target != null && target.line in item.line until item.blockEnd) return null
+        val x = box.x + JBUI.scale(TEXT_LEFT + INDENT * depth)
+        return Drop(item = place, x = x, y = y, width = box.x + box.width - JBUI.scale(RIGHT_PADDING) - x)
+    }
+
+    /**
+     * Over the upper half of a heading, or the gap above its card: moved before that section. Below the last card:
+     * moved after it. Anywhere else over a section (the lower half of its heading, its items): merged into it, the
+     * innermost section there. Over a card of items without a heading: moved before the next card.
+     */
+    private fun sectionDrop(section: Section, point: Point): Drop? {
+        val index = rowNear(point.y).takeIf { it >= 0 } ?: return null
+        placeBetweenSections(index, point)?.let { return placeDrop(section, it) }
+        val row = rows[index]
+        val target = row.section
+            ?: return rows.drop(index).firstOrNull(::isHeader)?.let { placeDrop(section, SectionPlace.Before(it.section!!)) }
+        if (target === section || contains(section, target)) return null
+        val header = headerOf(target) ?: return null
+        val headerRow = rows[header]
+        if (headerRow is Row.CardHeader) {
+            val card = cardRects.getOrNull(cardIds.indexOf(headerRow.card)) ?: return null
+            return Drop(merge = target, x = card.x, y = card.y, width = card.width, height = card.height, arc = JBUI.scale(CARD_ARC))
+        }
+        val top = boxes[header]
+        val bottom = boxes[blockEnd(header)]
+        return Drop(merge = target, x = top.x, y = top.y, width = top.width, height = bottom.y + bottom.height - top.y, arc = JBUI.scale(ROW_ARC))
+    }
+
+    /** [place] for [section] with the line marking it, or null when the place is the section itself or inside it. */
+    private fun placeDrop(section: Section, place: SectionPlace): Drop? {
+        val anchor = place.section
+        if (anchor === section || contains(section, anchor)) return null
+        val line = sectionLine(place) ?: return null
+        return Drop(section = place, x = line.x, y = line.y, width = line.width)
+    }
+
+    private class Line(val x: Int, val y: Int, val width: Int)
+
+    /** The line marking [place]: in the gap next to a card, or at the top or bottom of a subsection. */
+    private fun sectionLine(place: SectionPlace): Line? {
+        val header = headerOf(place.section) ?: return null
+        val headerRow = rows[header]
+        val headerBox = boxes[header]
+        if (headerRow is Row.CardHeader) {
+            val card = cardRects.getOrNull(cardIds.indexOf(headerRow.card)) ?: return null
+            val inset = JBUI.scale(CARD_INSET)
+            val gap = JBUI.scale(CARD_GAP) / 2
+            val y = if (place is SectionPlace.Before) card.y - gap else card.y + card.height + gap
+            return Line(card.x + inset, y, card.width - 2 * inset)
+        }
+        val x = headerBox.x + textLeft(headerRow)
+        val width = headerBox.x + headerBox.width - JBUI.scale(RIGHT_PADDING) - x
+        val last = boxes[blockEnd(header)]
+        val y = if (place is SectionPlace.Before) headerBox.y else last.y + last.height
+        return Line(x, y, width)
+    }
+
+    /** The row of the heading of [section], or null when it is not shown. */
+    private fun headerOf(section: Section): Int? = rows.indexOfFirst { isHeader(it) && it.section === section }.takeIf { it >= 0 }
+
+    /** The last row of the section headed by row [header]: before a heading of its level or above, or the card's end. */
+    private fun blockEnd(header: Int): Int {
+        val headerRow = rows[header]
+        val level = headerRow.section!!.level
+        var last = header
+        while (true) {
+            val next = rows.getOrNull(last + 1) ?: break
+            if (next.card != headerRow.card || (isHeader(next) && next.section!!.level <= level)) break
+            last++
+        }
+        return last
+    }
+
+    private fun contains(node: Node, other: Node): Boolean = node.children.any { it === other || contains(it, other) }
 
     private fun installKeys() {
         fun bind(key: String, action: () -> Unit) {
@@ -851,6 +1149,9 @@ internal class ChecklistView : JComponent(), Scrollable {
         private const val PILL_PADDING = 10
         private const val PILL_GAP = 10
         private const val PILL_ARC = 10
+
+        /** Tint inside the frame around a section a dragged heading would merge into. */
+        private const val MERGE_FILL_ALPHA = 0.08
 
         private val BACKGROUND: Color get() = JBUI.CurrentTheme.ToolWindow.background()
         private val CARD_BACKGROUND = JBColor.namedColor("Checklist.cardBackground", JBColor(0xF2F3F5, 0x2B2D30))

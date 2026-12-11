@@ -109,6 +109,25 @@ class Checklist(val lines: Lines, val roots: List<Node>) {
         return search(roots) ?: emptyList()
     }
 
+    /** The nodes [node] is nested in, outermost first: empty for a top-level node, null if it is not in this checklist. */
+    fun ancestorsOf(node: Node): List<Node>? {
+        fun search(nodes: List<Node>, path: List<Node>): List<Node>? {
+            for (candidate in nodes) {
+                if (candidate === node) return path
+                search(candidate.children, path + candidate)?.let { return it }
+            }
+            return null
+        }
+        return search(roots, emptyList())
+    }
+
+    /** The item [item] is nested in, or null for an item directly under a heading or at the top. */
+    fun parentOf(item: Item): Item? = ancestorsOf(item)?.lastOrNull() as? Item
+
+    /** Line of the first heading after [section] at its level or above, where its block ends; null if it runs to the end. */
+    fun sectionEnd(section: Section): Int? =
+        sections.dropWhile { it !== section }.drop(1).firstOrNull { it.level <= section.level }?.line
+
     private fun sections(): List<Section> = buildList {
         fun walk(nodes: List<Node>) {
             for (node in nodes) if (node is Section) {

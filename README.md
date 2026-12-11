@@ -31,11 +31,17 @@ Inline `**bold**`, `*italic*`, `~~strike~~` and `` `code` `` are shown styled; l
 |---|---|
 | Mark an item or empty section done / not done | hover a row and click **Done** / **Undo**, or press Space |
 | Rename an item or a section | double click, F2 — edited in place: Enter or a click elsewhere saves, Esc cancels |
-| Add an item after the selected item or into the selected section; a section at the end when nothing is selected | the field at the bottom, Enter (click the empty space below the cards to select nothing) |
+| Add an item after the selected item or into the selected section; a section at the end when nothing is selected | the field at the bottom, Enter (click the empty space below the cards to select nothing; a new section is not selected, so several can be typed in a row) |
 | Add an item right after the selected one / nested in it / into the selected section | context menu, Insert / Alt+Insert |
 | Add a section after the current card | context menu or ⋮ menu, **Add New Section** |
 | Remove an item (with nested items) or a section (with everything under it) | context menu, trash button in the header, Delete |
+| Move an item anywhere | drag it: onto the upper or lower half of another item, or onto the lower half of a heading (first in that section); dropped right below an item with nested items, it becomes the first of them |
+| Split an item off into a section of its own | drag it onto the upper half of a heading (or the gap above a card), or below the last card: it becomes a heading there, at that level, and its nested items the section's items |
+| Move a section with everything under it | drag its heading onto the upper half of another heading (before that section, at its level) or below the last card |
+| Merge a section into another | drag its heading onto that section (its items or the lower half of its heading): the heading becomes the last item there, its items nest under it, its subsections follow to the end of that section |
 | Move among siblings | context menu, Alt+↑ / Alt+↓ |
+| Nest an item in the item above / take it out after its parent | context menu, Tab / Shift+Tab |
+| Remove completed items and completed empty sections | context menu on a heading (that section), ⋮ menu (the whole checklist) |
 | Jump to the line in the editor | context menu, F4 |
 | Show / fold a card's completed items | click **✓ N completed** at the bottom of the card |
 | Collapse / expand a card (empty sections have no chevron) | click the chevron, Left / Right |

@@ -4,24 +4,21 @@
     <vendor url="https://github.com/mbobka/checklist-md">Vladimir Ivchenkov</vendor>
 
     <description><![CDATA[
-        Keep the project's task list in a <code>CHECKLIST.md</code> file and work through it from a tool window on
-        the right, in Rider, IntelliJ IDEA and any other JetBrains IDE.
-        <ul>
-            <li>Every Markdown heading becomes a card with a progress bar; <code>- [ ]</code> and <code>- [x]</code>
-                lines become items, nested by indentation.</li>
-            <li>Mark items done with the button that appears on hover, or with Space. Completed items fold away,
-                one line per card.</li>
-            <li>Rename items and sections in place, add, reorder and remove them. Every change is written straight to
-                the file as one undoable edit.</li>
-            <li>The panel follows the file: changes made in the editor, by <code>git checkout</code> or by other
-                tools show up right away.</li>
-            <li>Plain Markdown: the file stays readable and diffable, nothing is stored anywhere else.</li>
-        </ul>
-        The file is <code>CHECKLIST.md</code> in the project root by default; another path can be set in
-        <b>Settings | Tools | CHECKLIST.md</b>.
+        Keep your project tasks alongside your code.
+        <p>Tasks and subtasks, grouped into sections and subsections, in a Markdown file in the repository, worked
+        through from a panel in the IDE.</p>
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>1.1.0</h3>
+        <ul>
+            <li>Restructure the checklist by dragging: move items and sections, drop an item between sections to split
+                it off into a section of its own, drop a section onto another to merge them. Tab / Shift+Tab nest and
+                un-nest items.</li>
+            <li>Remove completed items from a section or from the whole checklist.</li>
+            <li>Sections can be added from the bottom field one after another; select a section to add items to it.</li>
+            <li>Fixed: Delete pressed while renaming an item removed the whole item.</li>
+        </ul>
         <h3>1.0.1</h3>
         <ul>
             <li>Mark empty sections done and reopen them.</li>

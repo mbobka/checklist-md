@@ -7,14 +7,18 @@ import com.intellij.testFramework.TestActionEvent
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.runInEdtAndGet
 import com.intellij.testFramework.runInEdtAndWait
+import com.intellij.ui.components.TextComponentEmptyText
 import kotlinx.coroutines.runBlocking
 import com.mbobka.checklist.ChecklistService
 import com.mbobka.checklist.ChecklistSettings
 import com.mbobka.checklist.model.InlineMarkdown
+import com.mbobka.checklist.readFromDisk
 import java.awt.Container
 import java.awt.event.MouseEvent
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.function.Predicate
+import javax.swing.text.JTextComponent
 
 class ChecklistPanelTest : BasePlatformTestCase() {
     private lateinit var file: Path
@@ -45,6 +49,8 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         Files.writeString(file, text)
         runBlocking { service.reload(refresh = true) }
     }
+
+    private fun onDisk(): String = service.readFromDisk(file)
 
     private fun createPanel(width: Int = 400): ChecklistPanel = runInEdtAndGet {
         ChecklistPanel(project, testRootDisposable).also { resize(it, width) }
@@ -124,6 +130,39 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         input.submit()
     }
 
+    /** Drags row [from] with the mouse onto the upper or the lower half of row [to] and lets go. */
+    private fun drag(panel: ChecklistPanel, from: String, to: String, lower: Boolean) {
+        val target = runInEdtAndGet { panel.view.rowBounds(indexOf(panel, to)) }
+        drag(panel, from, target.y + if (lower) target.height * 3 / 4 else target.height / 4)
+    }
+
+    /** Drags row [from] with the mouse down or up to [y] and lets go. */
+    private fun drag(panel: ChecklistPanel, from: String, y: Int) {
+        val source = runInEdtAndGet { panel.view.rowBounds(indexOf(panel, from)) }
+        val x = source.x + 40
+        mouse(panel, MouseEvent.MOUSE_PRESSED, x, source.y + 5)
+        runInEdtAndWait {
+            val view = panel.view
+            for (step in listOf(source.y + 25, y)) {
+                view.dispatchEvent(MouseEvent(view, MouseEvent.MOUSE_DRAGGED, 0, MouseEvent.BUTTON1_DOWN_MASK, x, step, 0, false, MouseEvent.NOBUTTON))
+            }
+            assertTrue("the press should have turned into a drag", view.isDragging)
+        }
+        mouse(panel, MouseEvent.MOUSE_RELEASED, x, y)
+        // A click after the release must not act on the row under the mouse.
+        mouse(panel, MouseEvent.MOUSE_CLICKED, x, y)
+        assertFalse(runInEdtAndGet { panel.view.isDragging })
+    }
+
+    private fun selectedText(panel: ChecklistPanel): String? = runInEdtAndGet {
+        when (val row = panel.view.selectedRow) {
+            is Row.ItemRow -> row.item.text
+            is Row.CardHeader -> row.section.title
+            is Row.SubHeader -> row.section.title
+            else -> null
+        }
+    }
+
     fun testCardsMirrorTheFile() {
         load(
             """
@@ -197,7 +236,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         select(panel, "a")
         runInEdtAndWait { panel.toggleSelected() }
         // Only that line changes: nothing cascades to the child.
-        assertEquals("- [x] a\n  - [ ] child\n- [ ] b\n", Files.readString(file))
+        assertEquals("- [x] a\n  - [ ] child\n- [ ] b\n", onDisk())
         assertEquals("[x] a\n  [ ] child\n[ ] b", dump(panel))
     }
 
@@ -215,7 +254,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         val pill = runInEdtAndGet { panel.view.pillBounds(index)!! }
         mouse(panel, MouseEvent.MOUSE_PRESSED, pill.centerX.toInt(), pill.centerY.toInt())
         mouse(panel, MouseEvent.MOUSE_CLICKED, pill.centerX.toInt(), pill.centerY.toInt())
-        assertEquals("- [ ] a\n- [x] b\n", Files.readString(file))
+        assertEquals("- [ ] a\n- [x] b\n", onDisk())
     }
 
     fun testRemoveSelected() {
@@ -223,7 +262,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         val panel = createPanel()
         select(panel, "a")
         runInEdtAndWait { panel.removeSelected() }
-        assertEquals("- [ ] b\n", Files.readString(file))
+        assertEquals("- [ ] b\n", onDisk())
     }
 
     fun testLongItemsWrapToTheWidth() {
@@ -270,7 +309,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         runInEdtAndWait { panel.view.commitEdit() }
         flush()
         assertFalse(runInEdtAndGet { panel.view.isEditing })
-        assertEquals("- [ ] $long\n- [ ] b\n", Files.readString(file))
+        assertEquals("- [ ] $long\n- [ ] b\n", onDisk())
     }
 
     fun testCancelledRenameKeepsTheFile() {
@@ -282,7 +321,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.cancelEdit()
         }
         flush()
-        assertEquals("- [ ] a\n", Files.readString(file))
+        assertEquals("- [ ] a\n", onDisk())
         assertEquals("[ ] a", dump(panel))
     }
 
@@ -296,7 +335,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.commitEdit()
         }
         flush()
-        assertEquals("- [ ] a\n  - [ ] a1\n- [ ] after a\n- [ ] b\n", Files.readString(file))
+        assertEquals("- [ ] a\n  - [ ] a1\n- [ ] after a\n- [ ] b\n", onDisk())
 
         runInEdtAndWait { panel.view.startInsert(indexOf(panel, "b"), nested = true) }
         runInEdtAndWait {
@@ -304,7 +343,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.commitEdit()
         }
         flush()
-        assertEquals("- [ ] a\n  - [ ] a1\n- [ ] after a\n- [ ] b\n  - [ ] inside b\n", Files.readString(file))
+        assertEquals("- [ ] a\n  - [ ] a1\n- [ ] after a\n- [ ] b\n  - [ ] inside b\n", onDisk())
     }
 
     fun testInputAddsNextToTheSelectedItem() {
@@ -317,13 +356,13 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         submit(input, "first")
         // The new item is selected, so the next one goes right after it.
         submit(input, "second")
-        assertEquals("# A\n- [ ] a\n  - [ ] a1\n- [ ] first\n- [ ] second\n\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n  - [ ] a1\n- [ ] first\n- [ ] second\n\n# B\n- [ ] b\n", onDisk())
         assertEquals("", runInEdtAndGet { input.text })
 
         // A nested item gets a nested neighbour.
         select(panel, "a1")
         submit(input, "deep")
-        assertEquals("# A\n- [ ] a\n  - [ ] a1\n  - [ ] deep\n- [ ] first\n- [ ] second\n\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n  - [ ] a1\n  - [ ] deep\n- [ ] first\n- [ ] second\n\n# B\n- [ ] b\n", onDisk())
     }
 
     fun testInputGoesToTheHiddenHeadingRatherThanItsLastSubsection() {
@@ -332,20 +371,26 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         select(panel, "a")
         assertTrue(hint(panel), hint(panel).startsWith("Add to “Root”…"))
         submit(panel.input, "new")
-        assertEquals("# Root\n- [ ] a\n- [ ] new\n## Sub\n- [ ] s\n", Files.readString(file))
+        assertEquals("# Root\n- [ ] a\n- [ ] new\n## Sub\n- [ ] s\n", onDisk())
     }
 
-    fun testWithNothingSelectedTheInputAddsASection() {
+    fun testWithNothingSelectedTheInputAddsSectionsOneAfterAnother() {
         load("Intro\n")
         val panel = createPanel()
         assertTrue(hint(panel), hint(panel).startsWith("Enter a section title"))
         submit(panel.input, "  ")
         submit(panel.input, "First")
-        assertEquals("Intro\n\n# First\n", Files.readString(file))
-        // The new section is selected: the next entry is an item in it.
+        assertEquals("Intro\n\n# First\n", onDisk())
+        // Nothing gets selected: the next entry is another section, not an item in this one.
+        assertEquals(-1, runInEdtAndGet { panel.view.selectedIndex })
+        assertTrue(hint(panel), hint(panel).startsWith("Enter a section title"))
+        submit(panel.input, "Second")
+        assertEquals("Intro\n\n# First\n\n# Second\n", onDisk())
+
+        select(panel, "First")
         assertTrue(hint(panel), hint(panel).startsWith("Add to “First”…"))
         submit(panel.input, "item")
-        assertEquals("Intro\n\n# First\n\n- [ ] item\n", Files.readString(file))
+        assertEquals("Intro\n\n# First\n\n- [ ] item\n\n# Second\n", onDisk())
     }
 
     fun testEmptySectionCanBeCompletedAndReopened() {
@@ -355,15 +400,15 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         val pill = runInEdtAndGet { panel.view.pillBounds(index)!! }
         mouse(panel, MouseEvent.MOUSE_PRESSED, pill.centerX.toInt(), pill.centerY.toInt())
         mouse(panel, MouseEvent.MOUSE_CLICKED, pill.centerX.toInt(), pill.centerY.toInt())
-        assertEquals("# Root\n## Work\n### [x] Review ###\n## Other\n", Files.readString(file))
+        assertEquals("# Root\n## Work\n### [x] Review ###\n## Other\n", onDisk())
         assertEquals("1 / 2", runInEdtAndGet { panel.countText })
         runInEdtAndWait { panel.toggleSelected() }
-        assertEquals("# Root\n## Work\n### Review ###\n## Other\n", Files.readString(file))
+        assertEquals("# Root\n## Work\n### Review ###\n## Other\n", onDisk())
 
         select(panel, "Other")
         runInEdtAndWait { panel.toggleSelected() }
         submit(panel.input, "task")
-        assertEquals("# Root\n## Work\n### Review ###\n## Other\n\n- [ ] task\n", Files.readString(file))
+        assertEquals("# Root\n## Work\n### Review ###\n## Other\n\n- [ ] task\n", onDisk())
         assertEquals("0 / 2", runInEdtAndGet { panel.countText })
     }
 
@@ -382,7 +427,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         load("# Checklist\n- [ ] a\n")
         val panel = createPanel()
         submit(panel.input, "Later")
-        assertEquals("# Checklist\n- [ ] a\n\n## Later\n", Files.readString(file))
+        assertEquals("# Checklist\n- [ ] a\n\n## Later\n", onDisk())
         assertEquals("[ ] a\n--\n[Later 0/1]", dump(panel))
     }
 
@@ -392,7 +437,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         select(panel, "A")
         assertTrue(hint(panel), hint(panel).startsWith("Add to “A”…"))
         submit(panel.input, "x")
-        assertEquals("# A\n- [ ] a\n- [ ] x\n\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n- [ ] x\n\n# B\n- [ ] b\n", onDisk())
     }
 
     fun testRemoveSection() {
@@ -402,15 +447,15 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         var asked = 0
         runInEdtAndWait { panel.removeSelected { _, items -> asked = items; false } }
         assertEquals(1, asked)
-        assertEquals("# A\n- [ ] a\n\n# Empty\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n\n# Empty\n# B\n- [ ] b\n", onDisk())
 
         runInEdtAndWait { panel.removeSelected { _, _ -> true } }
-        assertEquals("# Empty\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# Empty\n# B\n- [ ] b\n", onDisk())
 
         // A section without items goes without asking.
         select(panel, "Empty")
         runInEdtAndWait { panel.removeSelected { _, _ -> fail("asked about an empty section"); false } }
-        assertEquals("# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# B\n- [ ] b\n", onDisk())
     }
 
     fun testAddItemIntoASectionFromTheContextMenu() {
@@ -423,7 +468,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.commitEdit()
         }
         flush()
-        assertEquals("# A\n- [ ] a\n- [ ] x\n## Sub\n- [ ] s\n# B\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n- [ ] x\n## Sub\n- [ ] s\n# B\n", onDisk())
     }
 
     fun testClickOnEmptySpaceClearsTheSelection() {
@@ -450,7 +495,7 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.commitEdit()
         }
         flush()
-        assertEquals("# New name\n- [ ] a\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# New name\n- [ ] a\n# B\n- [ ] b\n", onDisk())
     }
 
     fun testAddSectionFromTheContextMenu() {
@@ -464,16 +509,165 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             panel.view.commitEdit()
         }
         flush()
-        assertEquals("# A\n- [ ] a\n\n# Between\n\n# B\n- [ ] b\n", Files.readString(file))
+        assertEquals("# A\n- [ ] a\n\n# Between\n\n# B\n- [ ] b\n", onDisk())
     }
 
-    fun testInputIsSeveralLinesTall() {
+    fun testDragAnItemIntoAnotherCard() {
+        load("# A\n- [ ] a\n- [ ] b\n\n# B\n- [ ] c\n")
+        val panel = createPanel()
+        drag(panel, "a", to = "c", lower = true)
+        assertEquals("# A\n- [ ] b\n\n# B\n- [ ] c\n- [ ] a\n", onDisk())
+        assertEquals("a", selectedText(panel))
+
+        // Onto a heading: first in that section.
+        drag(panel, "b", to = "B", lower = true)
+        assertEquals("# A\n\n# B\n- [ ] b\n- [ ] c\n- [ ] a\n", onDisk())
+    }
+
+    fun testDragBelowAnItemWithNestedItemsNestsTheDroppedOne() {
+        load("- [ ] a\n  - [ ] a1\n- [ ] b\n")
+        val panel = createPanel()
+        drag(panel, "b", to = "a", lower = true)
+        assertEquals("- [ ] a\n  - [ ] b\n  - [ ] a1\n", onDisk())
+    }
+
+    fun testDragOntoItselfChangesNothing() {
+        load("- [ ] a\n  - [ ] a1\n- [ ] b\n")
+        val panel = createPanel()
+        drag(panel, "a", to = "a1", lower = true)
+        drag(panel, "a", to = "a", lower = false)
+        assertEquals("- [ ] a\n  - [ ] a1\n- [ ] b\n", onDisk())
+    }
+
+    fun testDragASectionBeforeAnotherOrToTheEnd() {
+        load("# A\n- [ ] a\n\n# B\n- [ ] b\n\n# C\n- [ ] c\n")
+        val panel = createPanel()
+        drag(panel, "C", to = "A", lower = false)
+        assertEquals("# C\n- [ ] c\n\n# A\n- [ ] a\n\n# B\n- [ ] b\n", onDisk())
+        // Below the last card: after it.
+        val end = runInEdtAndGet { panel.view.rowBounds(panel.view.rows.lastIndex).let { it.y + it.height + 20 } }
+        drag(panel, "C", end)
+        assertEquals("# A\n- [ ] a\n\n# B\n- [ ] b\n\n# C\n- [ ] c\n", onDisk())
+    }
+
+    fun testDropASectionOntoAnotherToMergeThem() {
+        load("# A\n- [ ] a\n\n# B\n- [ ] b\n\n# C\n- [ ] c\n")
+        val panel = createPanel()
+        // Over a section's items: the dragged heading becomes an item there, with its own items nested in it.
+        drag(panel, "B", to = "a", lower = true)
+        assertEquals("# A\n- [ ] a\n- [ ] B\n  - [ ] b\n\n# C\n- [ ] c\n", onDisk())
+        assertEquals("B", selectedText(panel))
+        // Over the lower half of a heading, too.
+        drag(panel, "C", to = "A", lower = true)
+        assertEquals("# A\n- [ ] a\n- [ ] B\n  - [ ] b\n- [ ] C\n  - [ ] c\n", onDisk())
+    }
+
+    fun testTabIndentsAndShiftTabOutdents() {
+        load("- [ ] a\n- [ ] b\n")
+        val panel = createPanel()
+        select(panel, "b")
+        runInEdtAndWait { panel.indentSelected() }
+        assertEquals("- [ ] a\n  - [ ] b\n", onDisk())
+        assertEquals("[ ] a\n  [ ] b", dump(panel))
+        assertEquals("b", selectedText(panel))
+        runInEdtAndWait { panel.outdentSelected() }
+        assertEquals("- [ ] a\n- [ ] b\n", onDisk())
+    }
+
+    fun testShortcutsOfTheListAreOffWhileEditingInPlace() {
+        load("- [ ] a\n- [ ] b\n")
+        val panel = createPanel()
+        val remove = panel.titleActions[1]
+        fun enabled(): Boolean = runInEdtAndGet {
+            val event = TestActionEvent.createTestEvent(remove)
+            remove.update(event)
+            event.presentation.isEnabled
+        }
+        select(panel, "b")
+        assertTrue(enabled())
+        // Delete in the text field deletes text, not the item.
+        runInEdtAndWait { panel.view.startRename(indexOf(panel, "b")) }
+        assertFalse(enabled())
+        runInEdtAndWait { panel.view.cancelEdit() }
+        assertTrue(enabled())
+    }
+
+    fun testSplitAnItemOffIntoASectionAndMergeItBack() {
+        load("# Checklist\n\n## Work\n- [ ] a\n- [ ] big\n  - [ ] part\n- [ ] c\n")
+        val panel = createPanel()
+        // Below the last card: the item becomes a section of its own there, its nested items the section's items.
+        val end = runInEdtAndGet { panel.view.rowBounds(panel.view.rows.lastIndex).let { it.y + it.height + 20 } }
+        drag(panel, "big", end)
+        assertEquals("# Checklist\n\n## Work\n- [ ] a\n- [ ] c\n\n## big\n\n- [ ] part\n", onDisk())
+        assertEquals("[Work 0/2]\n[ ] a\n[ ] c\n--\n[big 0/1]\n[ ] part", dump(panel))
+        assertEquals("big", selectedText(panel))
+
+        // Dropped back onto its old section, it becomes an item there again.
+        drag(panel, "big", to = "a", lower = true)
+        assertEquals("# Checklist\n\n## Work\n- [ ] a\n- [ ] c\n- [ ] big\n  - [ ] part\n", onDisk())
+        assertEquals("big", selectedText(panel))
+    }
+
+    fun testDropAnItemOnTheUpperHalfOfAHeadingToSplitItOffBeforeIt() {
+        load("# A\n- [ ] a\n- [ ] x\n\n# B\n- [ ] b\n")
+        val panel = createPanel()
+        drag(panel, "x", to = "B", lower = false)
+        assertEquals("# A\n- [ ] a\n\n# x\n\n# B\n- [ ] b\n", onDisk())
+        assertEquals("x", selectedText(panel))
+    }
+
+    fun testRemoveCompletedInASectionAndEverywhere() {
+        val text = "# A\n- [x] a\n- [ ] b\n\n# B\n- [x] c\n- [x] d\n"
+        load(text)
+        val panel = createPanel()
+        var asked = -1
+        runInEdtAndWait { panel.removeCompleted(null) { _, count -> asked = count; false } }
+        assertEquals(3, asked)
+        assertEquals(text, onDisk())
+
+        select(panel, "A")
+        runInEdtAndWait { panel.removeCompleted(panel.completedScope()) { scope, count -> asked = count; scope?.title == "A" } }
+        assertEquals(1, asked)
+        assertEquals("# A\n- [ ] b\n\n# B\n- [x] c\n- [x] d\n", onDisk())
+
+        runInEdtAndWait { panel.removeCompleted(null) { _, _ -> true } }
+        assertEquals("# A\n- [ ] b\n\n# B\n", onDisk())
+        // Nothing left to remove: no question either.
+        runInEdtAndWait { panel.removeCompleted(null) { _, _ -> fail("asked with nothing to remove"); false } }
+    }
+
+    fun testInputShowsTwoLinesWithTheArrowBelowThem() {
         load("- [ ] a\n")
         val panel = createPanel()
         val height = runInEdtAndGet { panel.input.preferredSize.height }
         val line = runInEdtAndGet { panel.input.area.getFontMetrics(panel.input.area.font).height }
-        assertTrue("input should show at least three lines: $height px for $line px lines", height >= 3 * line)
-        assertTrue("input should not exceed four lines plus padding: $height px", height < 6 * line)
+        val button = runInEdtAndGet { panel.input.submitButton.preferredSize.height }
+        assertTrue("input should hold two lines and the arrow: $height px for $line px lines", height >= 2 * line + button)
+        assertTrue("input should not be taller than six lines: $height px", height < 6 * line)
+    }
+
+    fun testArrowLightsUpWithTextAndSubmitsIt() {
+        load("- [ ] a\n")
+        val panel = createPanel()
+        val input = panel.input
+        select(panel, "a")
+        @Suppress("UNCHECKED_CAST")
+        fun promptShown(): Boolean = runInEdtAndGet {
+            (input.area.getClientProperty(TextComponentEmptyText.STATUS_VISIBLE_FUNCTION) as Predicate<JTextComponent>).test(input.area)
+        }
+        assertFalse(runInEdtAndGet { input.canSubmit })
+        // The prompt does not depend on the focus: it stays until something is typed.
+        assertTrue(promptShown())
+
+        runInEdtAndWait { input.text = "b" }
+        assertTrue(runInEdtAndGet { input.canSubmit })
+        assertFalse(promptShown())
+        runInEdtAndWait {
+            val button = input.submitButton
+            button.dispatchEvent(MouseEvent(button, MouseEvent.MOUSE_CLICKED, 0, 0, 5, 5, 1, false, MouseEvent.BUTTON1))
+        }
+        assertEquals("- [ ] a\n- [ ] b\n", onDisk())
+        assertEquals("", runInEdtAndGet { input.text })
     }
 
     fun testLineBreaksInTheInputBecomeSpaces() {
@@ -481,14 +675,14 @@ class ChecklistPanelTest : BasePlatformTestCase() {
         val panel = createPanel()
         select(panel, "a")
         submit(panel.input, "first line\nsecond line")
-        assertEquals("- [ ] a\n- [ ] first line second line\n", Files.readString(file))
+        assertEquals("- [ ] a\n- [ ] first line second line\n", onDisk())
     }
 
     fun testInputCreatesTheMissingFile() {
         runBlocking { service.reload(refresh = true) }
         // Nothing to select in a new file: the first entry is a section under the file's title.
         submit(createPanel().input, "first")
-        assertEquals("# Checklist\n\n## first\n", Files.readString(file))
+        assertEquals("# Checklist\n\n## first\n", onDisk())
     }
 
     fun testCreateButtonInEmptyViewCreatesFile() {
@@ -502,6 +696,6 @@ class ChecklistPanelTest : BasePlatformTestCase() {
             button.doClick(0)
             assertFalse(button.parent.isVisible)
         }
-        assertEquals("# Checklist\n", Files.readString(file))
+        assertEquals("# Checklist\n", onDisk())
     }
 }

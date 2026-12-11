@@ -34,6 +34,7 @@ import com.mbobka.checklist.ChecklistConfigurable
 import com.mbobka.checklist.ChecklistIcons
 import com.mbobka.checklist.ChecklistService
 import com.mbobka.checklist.ChecklistSettings
+import com.mbobka.checklist.model.Checklist
 import com.mbobka.checklist.model.ChecklistEdits
 import com.mbobka.checklist.model.InlineMarkdown
 import com.mbobka.checklist.model.Item
@@ -73,7 +74,8 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
 
     /**
      * Field at the bottom of the checklist. Enter adds an item after the selected item, an item into the selected
-     * section, or a new section at the end when nothing is selected.
+     * section, or a new section at the end when nothing is selected (and nothing stays selected, so that sections
+     * can be added one after another).
      */
     internal val input = ItemInput { addFromInput() }
 
@@ -112,6 +114,10 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         view.onInsertIntoSection = { section, text -> later { afterEdit(service.addToSection(section, text)) } }
         view.onRenameSection = { section, text -> later { afterEdit(service.renameSection(section, text)) } }
         view.onInsertSection = { after, text -> later { afterEdit(addSection(after, text)) } }
+        view.onDropItem = { item, place -> afterEdit(service.moveItem(item, place)) }
+        view.onDropSection = { section, place -> afterEdit(service.moveSection(section, place)) }
+        view.onMergeSection = { section, target -> afterEdit(service.mergeInto(section, target)) }
+        view.onSplitItem = { item, place -> afterEdit(service.itemToSection(item, place)) }
         // A click on the empty space below the cards clears the selection, and the field then adds a section.
         view.onSelectionChanged = ::updateInputHint
 
@@ -228,8 +234,19 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
             createFile()
             if (service.snapshot.file == null) return
         }
-        val line = when (val row = view.selectedRow) {
-            null -> addSection(null, text)
+        val row = view.selectedRow
+        if (row == null) {
+            // The new section is shown but not selected: the next entry is another section, not an item in this one.
+            val line = addSection(null, text)
+            if (line == null) {
+                rebuild()
+            } else {
+                input.text = ""
+                view.scrollToLine(line)
+            }
+            return
+        }
+        val line = when (row) {
             is Row.ItemRow -> service.addAfter(row.item, text)
             // A section (or the completed items of a card): a new item at the end of its own items.
             else -> (row.section ?: hiddenRoot)?.let { service.addToSection(it, text) } ?: service.addAtEnd(text)
@@ -305,6 +322,46 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
 
     private fun isSection(row: Row?) = row is Row.CardHeader || row is Row.SubHeader
 
+    /** Nests the selected item in the item above it. */
+    internal fun indentSelected() {
+        selectedItem()?.let { afterEdit(service.indent(it)) }
+    }
+
+    /** Takes the selected item out of the item it is nested in. */
+    internal fun outdentSelected() {
+        selectedItem()?.let { afterEdit(service.outdent(it)) }
+    }
+
+    /** The section whose completed items the context menu removes: the selected heading, or the card of the selected fold. */
+    internal fun completedScope(): Section? = when (val row = view.selectedRow) {
+        is Row.CardHeader, is Row.SubHeader, is Row.Fold -> row.section
+        else -> null
+    }
+
+    /**
+     * Removes the completed items and completed empty sections under [scope], or in the whole checklist when it is
+     * null, once [confirm] agrees (asks the user by default) to remove that many.
+     */
+    internal fun removeCompleted(scope: Section?, confirm: (Section?, Int) -> Boolean = ::confirmCompletedRemoval) {
+        val count = ChecklistEdits.completed(service.snapshot.checklist, scope).sumOf { Checklist.progress(it).second }
+        if (count == 0 || !confirm(scope, count)) return
+        // The view keeps its selection where it can; nothing in particular should be selected afterwards.
+        if (service.removeCompleted(scope) == null) rebuild()
+    }
+
+    private fun hasCompleted(scope: Section?): Boolean = ChecklistEdits.completed(service.snapshot.checklist, scope).isNotEmpty()
+
+    private fun confirmCompletedRemoval(scope: Section?, count: Int): Boolean = Messages.showYesNoDialog(
+        project,
+        if (scope == null) {
+            message("confirm.remove.completed.message", count)
+        } else {
+            message("confirm.remove.completed.section.message", count, InlineMarkdown.plain(scope.title))
+        },
+        message("confirm.remove.completed.title"),
+        Messages.getQuestionIcon(),
+    ) == Messages.YES
+
     internal fun renameSelected() = view.startRename(view.selectedIndex)
 
     private fun canRename(): Boolean = view.selectedRow.let { it is Row.ItemRow || it is Row.CardHeader || it is Row.SubHeader }
@@ -331,6 +388,12 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
     private fun canMove(delta: Int): Boolean {
         val item = selectedItem() ?: return false
         return ChecklistEdits.move(service.snapshot.checklist, item, delta) != null
+    }
+
+    /** True when [edit] would change something for the selected item. */
+    private fun canEditItem(edit: (Checklist, Item) -> Any?): Boolean {
+        val item = selectedItem() ?: return false
+        return edit(service.snapshot.checklist, item) != null
     }
 
     private fun setAllCardsCollapsed(collapsed: Boolean) {
@@ -367,7 +430,7 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
 
             override fun update(e: AnActionEvent) {
                 val row = view.selectedRow
-                e.presentation.isEnabled = row is Row.ItemRow || isSection(row)
+                e.presentation.isEnabled = (row is Row.ItemRow || isSection(row)) && !view.isEditing
                 e.presentation.text = message(if (isSection(row)) "action.add.into.section" else "action.add.after")
             }
 
@@ -383,7 +446,8 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
 
             override fun update(e: AnActionEvent) {
                 val row = view.selectedRow
-                e.presentation.isEnabled = row is Row.ItemRow || isSection(row)
+                // Delete while renaming in place deletes text, not the row.
+                e.presentation.isEnabled = (row is Row.ItemRow || isSection(row)) && !view.isEditing
                 e.presentation.text = message(if (isSection(row)) "action.remove.section" else "action.remove.item")
             }
 
@@ -394,6 +458,19 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         }
         val down = action("action.move.down", AllIcons.Actions.MoveDown, "alt DOWN", { canMove(1) }) {
             selectedItem()?.let { afterEdit(service.move(it, 1)) }
+        }
+        val isItem = { view.selectedRow is Row.ItemRow }
+        val indent = action("action.indent", null, "TAB", { canEditItem(ChecklistEdits::indent) }, isItem) { indentSelected() }
+        val outdent = action("action.outdent", null, "shift TAB", { canEditItem(ChecklistEdits::outdent) }, isItem) {
+            outdentSelected()
+        }
+        val removeCompletedHere = action(
+            "action.remove.completed", null, null,
+            { completedScope()?.let(::hasCompleted) == true },
+            { completedScope() != null },
+        ) { removeCompleted(completedScope() ?: return@action) }
+        val removeAllCompleted = action("action.remove.all.completed", null, null, { hasFile() && hasCompleted(null) }) {
+            removeCompleted(null)
         }
         val editSource = action("action.edit.source", AllIcons.Actions.EditSource, "F4", hasFile) {
             val row = view.selectedRow
@@ -417,30 +494,39 @@ class ChecklistPanel(private val project: Project, parent: Disposable) : SimpleT
         val gear = DefaultActionGroup(
             addSectionAction, Separator.getInstance(),
             expandAll, collapseAll, Separator.getInstance(),
+            removeAllCompleted, Separator.getInstance(),
             editSource, refresh, settings,
         )
         val popup = DefaultActionGroup(
             toggleDone, rename, Separator.getInstance(),
             addAfter, addNested, addSectionAction, Separator.getInstance(),
-            up, down, Separator.getInstance(),
-            remove, Separator.getInstance(),
+            indent, outdent, up, down, Separator.getInstance(),
+            removeCompletedHere, remove, Separator.getInstance(),
             editSource,
         )
         return Actions(listOf(hide, remove), gear, popup)
     }
 
+    /**
+     * An action of the view. One with a [shortcut] is off while a row is edited in place: the shortcut is registered
+     * on the view, and would otherwise also fire in the text field (Delete, Tab, Alt+arrows). [visible] hides it
+     * from menus where it does not apply to the selected row.
+     */
     private fun action(
         @PropertyKey(resourceBundle = "messages.ChecklistBundle") key: String,
         icon: Icon?,
         shortcut: String?,
         enabled: () -> Boolean = { true },
+        visible: () -> Boolean = { true },
         perform: () -> Unit,
     ): AnAction {
         val action = object : DumbAwareAction(message(key), null, icon) {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = enabled()
+                val shown = visible()
+                e.presentation.isVisible = shown
+                e.presentation.isEnabled = shown && (shortcut == null || !view.isEditing) && enabled()
             }
 
             override fun actionPerformed(e: AnActionEvent) = perform()

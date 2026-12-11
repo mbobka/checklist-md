@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.mbobka"
-version = "1.0.2"
+version = "1.1.0"
 
 dependencies {
     testImplementation("junit:junit:4.13.2")

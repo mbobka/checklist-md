@@ -83,7 +83,8 @@ object ChecklistParser {
         return Checklist(lines, root.children.map { it.build() })
     }
 
-    private fun width(indent: String): Int {
+    /** Width of leading whitespace in columns: a tab advances to the next multiple of 4. */
+    internal fun width(indent: String): Int {
         var column = 0
         for (c in indent) column = if (c == '\t') (column / 4 + 1) * 4 else column + 1
         return column

@@ -42,7 +42,9 @@ import com.mbobka.checklist.model.ChecklistEdits
 import com.mbobka.checklist.model.ChecklistParser
 import com.mbobka.checklist.model.EditResult
 import com.mbobka.checklist.model.Item
+import com.mbobka.checklist.model.ItemPlace
 import com.mbobka.checklist.model.Section
+import com.mbobka.checklist.model.SectionPlace
 import java.io.IOException
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
@@ -185,6 +187,63 @@ class ChecklistService(private val project: Project, private val scope: Coroutin
     @RequiresEdt
     fun move(item: Item, delta: Int): Int? = edit(ChecklistBundle.message("command.move")) { checklist ->
         checklist.resolve(item)?.let { ChecklistEdits.move(checklist, it, delta) }
+    }
+
+    @RequiresEdt
+    fun moveItem(item: Item, place: ItemPlace): Int? = edit(ChecklistBundle.message("command.move")) { checklist ->
+        val current = checklist.resolve(item) ?: return@edit null
+        val target = checklist.resolve(place) ?: return@edit null
+        ChecklistEdits.moveItem(checklist, current, target)
+    }
+
+    @RequiresEdt
+    fun moveSection(section: Section, place: SectionPlace): Int? = edit(ChecklistBundle.message("command.move.section")) { checklist ->
+        val current = checklist.resolve(section) ?: return@edit null
+        val target = checklist.resolve(place) ?: return@edit null
+        ChecklistEdits.moveSection(checklist, current, target)
+    }
+
+    @RequiresEdt
+    fun indent(item: Item): Int? = edit(ChecklistBundle.message("command.indent")) { checklist ->
+        checklist.resolve(item)?.let { ChecklistEdits.indent(checklist, it) }
+    }
+
+    @RequiresEdt
+    fun outdent(item: Item): Int? = edit(ChecklistBundle.message("command.outdent")) { checklist ->
+        checklist.resolve(item)?.let { ChecklistEdits.outdent(checklist, it) }
+    }
+
+    @RequiresEdt
+    fun itemToSection(item: Item, place: SectionPlace): Int? = edit(ChecklistBundle.message("command.to.section")) { checklist ->
+        val current = checklist.resolve(item) ?: return@edit null
+        val target = checklist.resolve(place) ?: return@edit null
+        ChecklistEdits.itemToSection(checklist, current, target)
+    }
+
+    @RequiresEdt
+    fun mergeInto(section: Section, target: Section): Int? = edit(ChecklistBundle.message("command.merge.section")) { checklist ->
+        val current = checklist.resolve(section) ?: return@edit null
+        val into = checklist.resolve(target) ?: return@edit null
+        ChecklistEdits.mergeInto(checklist, current, into)
+    }
+
+    /** Removes the completed items and sections under [scope], or in the whole file when it is null. */
+    @RequiresEdt
+    fun removeCompleted(scope: Section?): Int? = edit(ChecklistBundle.message("command.remove.completed")) { checklist ->
+        val current = if (scope == null) null else checklist.resolve(scope) ?: return@edit null
+        ChecklistEdits.removeCompleted(checklist, current)
+    }
+
+    private fun Checklist.resolve(place: ItemPlace): ItemPlace? = when (place) {
+        is ItemPlace.Before -> resolve(place.item)?.let { ItemPlace.Before(it) }
+        is ItemPlace.After -> resolve(place.item)?.let { ItemPlace.After(it) }
+        is ItemPlace.LastChildOf -> resolve(place.item)?.let { ItemPlace.LastChildOf(it) }
+        is ItemPlace.SectionStart -> resolve(place.section)?.let { ItemPlace.SectionStart(it) }
+    }
+
+    private fun Checklist.resolve(place: SectionPlace): SectionPlace? = when (place) {
+        is SectionPlace.Before -> resolve(place.section)?.let { SectionPlace.Before(it) }
+        is SectionPlace.After -> resolve(place.section)?.let { SectionPlace.After(it) }
     }
 
     /** Creates the checklist file if it is missing. Returns an error message on failure. */

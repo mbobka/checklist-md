@@ -27,6 +27,13 @@ class ChecklistEditsTest {
         return text
     }
 
+    /** Applies the edit and checks that the focus line holds the heading [title]. */
+    private fun applyFocusingSection(checklist: Checklist, result: EditResult?, title: String): String {
+        val text = result!!.edit.applyTo(checklist.text)
+        assertEquals(title, parse(text).sections.singleOrNull { it.line == result.focusLine }?.title)
+        return text
+    }
+
     @Test
     fun toggleFlipsOnlyTheCheckbox() {
         val c = parse("- [ ] a\n- [X] b\n")
@@ -216,6 +223,215 @@ class ChecklistEditsTest {
 
         val only = parse("# Only\n- [ ] a\n")
         assertEquals("", apply(only, ChecklistEdits.deleteSection(only, only.section("Only"))))
+    }
+
+    @Test
+    fun moveItemTakesItsBlockToTheDepthAndMarkerOfTheNewPlace() {
+        val c = parse("# A\n- [ ] a\n  - [ ] a1\n- [ ] b\n# B\n* [ ] c\n  * [ ] c1\n")
+        assertEquals(
+            "# A\n- [ ] b\n# B\n* [ ] c\n  * [ ] c1\n  * [ ] a\n    - [ ] a1\n",
+            apply(c, ChecklistEdits.moveItem(c, c.item("a"), ItemPlace.After(c.item("c1"))), "a"),
+        )
+        assertEquals(
+            "# A\n- [ ] a\n  - [ ] b\n  - [ ] a1\n# B\n* [ ] c\n  * [ ] c1\n",
+            apply(c, ChecklistEdits.moveItem(c, c.item("b"), ItemPlace.Before(c.item("a1"))), "b"),
+        )
+    }
+
+    @Test
+    fun moveItemToASectionGoesFirstInIt() {
+        val c = parse("# A\n- [ ] a\n# B\n- [ ] b\n")
+        assertEquals("# A\n# B\n- [ ] a\n- [ ] b\n", apply(c, ChecklistEdits.moveItem(c, c.item("a"), ItemPlace.SectionStart(c.section("B"))), "a"))
+    }
+
+    @Test
+    fun moveItemIntoACompletedEmptySectionReopensIt() {
+        val c = parse("# A\n- [ ] a\n- [ ] b\n\n# [x] Done\n\n# C\n")
+        assertEquals(
+            "# A\n- [ ] a\n\n# Done\n\n- [ ] b\n\n# C\n",
+            apply(c, ChecklistEdits.moveItem(c, c.item("b"), ItemPlace.SectionStart(c.section("Done"))), "b"),
+        )
+    }
+
+    @Test
+    fun moveItemRefusesItsOwnBlockAndItsOwnPlace() {
+        val c = parse("1. [ ] a\n   - [ ] a1\n2. [ ] b\n")
+        assertNull(ChecklistEdits.moveItem(c, c.item("a"), ItemPlace.Before(c.item("a1"))))
+        assertNull(ChecklistEdits.moveItem(c, c.item("a"), ItemPlace.After(c.item("a1"))))
+        // Where it already is: not even renumbered.
+        assertNull(ChecklistEdits.moveItem(c, c.item("a"), ItemPlace.Before(c.item("b"))))
+        assertNull(ChecklistEdits.moveItem(c, c.item("b"), ItemPlace.After(c.item("a"))))
+    }
+
+    @Test
+    fun moveItemLeavesNoDoubleBlankLine() {
+        val c = parse("# A\n\n- [ ] x\n\n# B\n- [ ] b\n")
+        assertEquals("# A\n\n# B\n- [ ] b\n- [ ] x\n", apply(c, ChecklistEdits.moveItem(c, c.item("x"), ItemPlace.After(c.item("b"))), "x"))
+    }
+
+    @Test
+    fun moveItemKeepsLineEndings() {
+        val bare = parse("- [ ] a\n- [ ] b")
+        assertEquals("- [ ] b\n- [ ] a", apply(bare, ChecklistEdits.moveItem(bare, bare.item("a"), ItemPlace.After(bare.item("b"))), "a"))
+        val crlf = parse("# A\r\n- [ ] a\r\n- [ ] b\r\n")
+        assertEquals(
+            "# A\r\n- [ ] b\r\n- [ ] a\r\n",
+            apply(crlf, ChecklistEdits.moveItem(crlf, crlf.item("b"), ItemPlace.Before(crlf.item("a"))), "b"),
+        )
+    }
+
+    @Test
+    fun indentNestsInThePreviousItem() {
+        val c = parse("- [ ] a\n  - [ ] a1\n- [ ] b\n  - [ ] b1\n- [ ] c\n")
+        assertEquals("- [ ] a\n  - [ ] a1\n  - [ ] b\n    - [ ] b1\n- [ ] c\n", apply(c, ChecklistEdits.indent(c, c.item("b")), "b"))
+        assertNull(ChecklistEdits.indent(c, c.item("a")))
+        assertNull(ChecklistEdits.indent(c, c.item("a1")))
+
+        val leaf = parse("1. [ ] a\n2. [ ] b\n")
+        assertEquals("1. [ ] a\n   2. [ ] b\n", apply(leaf, ChecklistEdits.indent(leaf, leaf.item("b")), "b"))
+
+        val apart = parse("- [ ] a\ntext\n- [ ] b\n")
+        assertNull(ChecklistEdits.indent(apart, apart.item("b")))
+    }
+
+    @Test
+    fun outdentPutsTheItemAfterItsParent() {
+        val c = parse("- [ ] a\n  - [ ] a1\n    - [ ] deep\n  - [ ] a2\n- [ ] b\n")
+        // The other nested items stay where they are.
+        assertEquals("- [ ] a\n  - [ ] a2\n- [ ] a1\n  - [ ] deep\n- [ ] b\n", apply(c, ChecklistEdits.outdent(c, c.item("a1")), "a1"))
+        assertEquals("- [ ] a\n  - [ ] a1\n    - [ ] deep\n- [ ] a2\n- [ ] b\n", apply(c, ChecklistEdits.outdent(c, c.item("a2")), "a2"))
+        assertNull(ChecklistEdits.outdent(c, c.item("a")))
+    }
+
+    @Test
+    fun itemSplitOffAfterASectionTakesItsNestedItems() {
+        val c = parse("# A\n- [ ] a\n- [ ] big\n  - [ ] part 1\n    - [ ] detail\n  - [x] part 2\n- [ ] c\n\n# B\n- [ ] b\n")
+        assertEquals(
+            "# A\n- [ ] a\n- [ ] c\n\n# big\n\n- [ ] part 1\n  - [ ] detail\n- [x] part 2\n\n# B\n- [ ] b\n",
+            applyFocusingSection(c, ChecklistEdits.itemToSection(c, c.item("big"), SectionPlace.After(c.section("A"))), "big"),
+        )
+
+        val last = parse("# A\n- [ ] a\n# B\n- [ ] x\n")
+        assertEquals(
+            "# A\n- [ ] a\n# B\n\n# x\n",
+            applyFocusingSection(last, ChecklistEdits.itemToSection(last, last.item("x"), SectionPlace.After(last.section("B"))), "x"),
+        )
+    }
+
+    @Test
+    fun itemSplitOffBeforeASectionTakesItsLevel() {
+        val c = parse("# A\n- [ ] a\n# B\n- [ ] x\n  - [ ] x1\n")
+        assertEquals(
+            "# x\n\n- [ ] x1\n\n# A\n- [ ] a\n# B\n",
+            applyFocusingSection(c, ChecklistEdits.itemToSection(c, c.item("x"), SectionPlace.Before(c.section("A"))), "x"),
+        )
+        val above = parse("- [ ] a\n- [ ] b\n# X\n")
+        assertEquals(
+            "- [ ] b\n\n# a\n\n# X\n",
+            applyFocusingSection(above, ChecklistEdits.itemToSection(above, above.item("a"), SectionPlace.Before(above.section("X"))), "a"),
+        )
+    }
+
+    @Test
+    fun itemSplitOffUnderTheTitleBecomesACardAndADoneLeafStaysDone() {
+        val c = parse("# Checklist\n- [ ] a\n- [x] done\n\n## Later\n- [ ] l\n")
+        assertEquals(
+            "# Checklist\n- [ ] a\n\n## [x] done\n\n## Later\n- [ ] l\n",
+            applyFocusingSection(c, ChecklistEdits.itemToSection(c, c.item("done"), SectionPlace.Before(c.section("Later"))), "done"),
+        )
+        // Next to the title it would be a second title.
+        assertNull(ChecklistEdits.itemToSection(c, c.item("a"), SectionPlace.Before(c.section("Checklist"))))
+    }
+
+    @Test
+    fun mergeIntoTurnsTheSectionIntoAnItemOfTheTarget() {
+        val c = parse("# A\n- [ ] a\n\n# B\n- [ ] b1\n- [x] b2\n\n# C\n")
+        assertEquals(
+            "# A\n- [ ] a\n- [ ] B\n  - [ ] b1\n  - [x] b2\n\n# C\n",
+            apply(c, ChecklistEdits.mergeInto(c, c.section("B"), c.section("A")), "B"),
+        )
+        // Into a section further down, which has no items of its own yet.
+        assertEquals(
+            "# B\n- [ ] b1\n- [x] b2\n\n# C\n\n- [ ] A\n  - [ ] a\n",
+            apply(c, ChecklistEdits.mergeInto(c, c.section("A"), c.section("C")), "A"),
+        )
+        assertNull(ChecklistEdits.mergeInto(c, c.section("B"), c.section("B")))
+    }
+
+    @Test
+    fun mergeIntoTakesSubsectionsToTheEndOfTheTarget() {
+        val c = parse("# S\n- [ ] s\n## S1\n- [ ] x\n# T\n- [ ] t\n## T1\n")
+        assertEquals(
+            "# T\n- [ ] t\n- [ ] S\n  - [ ] s\n## T1\n\n## S1\n- [ ] x\n",
+            apply(c, ChecklistEdits.mergeInto(c, c.section("S"), c.section("T")), "S"),
+        )
+        // Into its parent: the subsections keep their depth below it.
+        val nested = parse("# A\n## A1\n- [ ] x\n### Deep\n- [ ] d\n## A2\n# Z\n")
+        assertEquals(
+            "# A\n\n- [ ] A1\n  - [ ] x\n\n## A2\n\n## Deep\n- [ ] d\n\n# Z\n",
+            apply(nested, ChecklistEdits.mergeInto(nested, nested.section("A1"), nested.section("A")), "A1"),
+        )
+    }
+
+    @Test
+    fun mergeIntoReopensACompletedEmptySectionButNeverTargetsTheTitleOrItsOwnPart() {
+        val c = parse("# Root\n## [x] Done\n## Next\n- [ ] n\n")
+        assertEquals(
+            "# Root\n## Done\n\n- [ ] Next\n  - [ ] n\n",
+            apply(c, ChecklistEdits.mergeInto(c, c.section("Next"), c.section("Done")), "Next"),
+        )
+        assertNull(ChecklistEdits.mergeInto(c, c.section("Next"), c.section("Root")))
+        val nested = parse("# A\n## A1\n# B\n")
+        assertNull(ChecklistEdits.mergeInto(nested, nested.section("A"), nested.section("A1")))
+    }
+
+    @Test
+    fun moveSectionBeforeAndAfterOthers() {
+        val c = parse("# A\n- [ ] a\n\n# B\n- [ ] b\n## B1\n- [ ] x\n\n# C\n- [ ] c\n")
+        assertEquals(
+            "# B\n- [ ] b\n## B1\n- [ ] x\n\n# A\n- [ ] a\n\n# C\n- [ ] c\n",
+            applyFocusingSection(c, ChecklistEdits.moveSection(c, c.section("B"), SectionPlace.Before(c.section("A"))), "B"),
+        )
+        assertEquals(
+            "# B\n- [ ] b\n## B1\n- [ ] x\n\n# C\n- [ ] c\n\n# A\n- [ ] a\n",
+            applyFocusingSection(c, ChecklistEdits.moveSection(c, c.section("A"), SectionPlace.After(c.section("C"))), "A"),
+        )
+        // Next to a subsection it becomes one.
+        assertEquals(
+            "# A\n- [ ] a\n\n# B\n- [ ] b\n\n## C\n- [ ] c\n\n## B1\n- [ ] x\n",
+            applyFocusingSection(c, ChecklistEdits.moveSection(c, c.section("C"), SectionPlace.Before(c.section("B1"))), "C"),
+        )
+        assertNull(ChecklistEdits.moveSection(c, c.section("B"), SectionPlace.Before(c.section("B1"))))
+        assertNull(ChecklistEdits.moveSection(c, c.section("B"), SectionPlace.After(c.section("A"))))
+    }
+
+    @Test
+    fun moveSectionShiftsItsSubsections() {
+        val c = parse("# A\n## A1\n- [ ] a\n# B\n## B1\n### B2\n")
+        assertEquals(
+            "# A\n## A1\n- [ ] a\n\n## B\n### B1\n#### B2\n",
+            applyFocusingSection(c, ChecklistEdits.moveSection(c, c.section("B"), SectionPlace.After(c.section("A1"))), "B"),
+        )
+    }
+
+    @Test
+    fun removeCompletedTakesFinishedBlocksAndSections() {
+        val c = parse(
+            "# A\n- [x] done\n  - [x] sub\n- [ ] open\n  - [x] half\n- [x] parent\n  - [ ] child\n\n" +
+                "## [x] Empty\nnotes\n\n## Other\n- [x] o\n",
+        )
+        assertEquals(5, ChecklistEdits.completed(c).sumOf { Checklist.progress(it).second })
+        assertEquals(
+            "# A\n- [ ] open\n- [x] parent\n  - [ ] child\n\n## Other\n",
+            apply(c, ChecklistEdits.removeCompleted(c)),
+        )
+        assertEquals(
+            "# A\n- [x] done\n  - [x] sub\n- [ ] open\n  - [x] half\n- [x] parent\n  - [ ] child\n\n## [x] Empty\nnotes\n\n## Other\n",
+            apply(c, ChecklistEdits.removeCompleted(c, c.section("Other"))),
+        )
+        assertNull(ChecklistEdits.removeCompleted(parse("- [ ] a\n")))
+        // A completed title of the file is not a task, and stays.
+        assertNull(ChecklistEdits.removeCompleted(parse("# [x] Title\n")))
     }
 
     @Test
